@@ -1,0 +1,780 @@
+package product
+
+import (
+	"Shopkit/global"
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"regexp"
+	"strings"
+	"time"
+	"uuid"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/redis/go-redis/v9"
+)
+
+var (
+	ErrCategoryNotFound    = errors.New("category not found")
+	ErrCategoryHasProducts = errors.New("cannot delete category because it still has active products")
+	ErrProductNotFound     = errors.New("product not found")
+	ErrDuplicateSKU        = errors.New("product with this SKU already exists")
+	ErrForbiddenAction     = errors.New("you do not have permission to modify this product")
+	ErrInvalidDiscount     = errors.New("discount price cannot exceed regular price")
+)
+
+type SearchIndexer interface {
+	IndexProduct(ctx context.Context, p Product) error
+	DeleteProduct(ctx context.Context, productID uuid.UUID) error
+	SearchProducts(ctx context.Context, query string, limit, offset int) ([]uuid.UUID, int64, error)
+}
+
+type ImageDeleter func(ctx context.Context, publicID string) error
+
+type ProductService struct {
+	db           *pgxpool.Pool
+	rdb          *redis.Client
+	indexer      SearchIndexer
+	imageDeleter ImageDeleter
+}
+
+func NewProductService(
+	db *pgxpool.Pool,
+	rdb *redis.Client,
+	indexer SearchIndexer,
+	imageDeleter ImageDeleter,
+) *ProductService {
+	return &ProductService{
+		db:           db,
+		rdb:          rdb,
+		indexer:      indexer,
+		imageDeleter: imageDeleter,
+	}
+}
+
+var nonAlphanumericRegex = regexp.MustCompile(`[^a-z0-9]+`)
+
+func generateSlug(name string) string {
+	base := strings.ToLower(strings.TrimSpace(name))
+	base = nonAlphanumericRegex.ReplaceAllString(base, "-")
+	base = strings.Trim(base, "-")
+	if base == "" {
+		base = "item"
+	}
+
+	b := make([]byte, 3)
+	_, _ = rand.Read(b)
+	return fmt.Sprintf("%s-%s", base, hex.EncodeToString(b))
+}
+
+func isUniqueViolation(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == "23505"
+}
+
+func isForeignKeyViolation(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == "23503"
+}
+
+func (s *ProductService) invalidateProductCache(ctx context.Context, productID uuid.UUID) {
+	if s.rdb == nil {
+		return
+	}
+	_ = s.rdb.Del(ctx, "product:detail:"+productID.String()).Err()
+
+	iter := s.rdb.Scan(ctx, 0, "products:list:*", 100).Iterator()
+	for iter.Next(ctx) {
+		_ = s.rdb.Del(ctx, iter.Val()).Err()
+	}
+}
+
+func (s *ProductService) cleanupRemovedImages(oldURLs, newURLs []string) {
+	if s.imageDeleter == nil || len(oldURLs) == 0 {
+		return
+	}
+
+	keep := make(map[string]struct{}, len(newURLs))
+	for _, u := range newURLs {
+		keep[u] = struct{}{}
+	}
+
+	var toDelete []string
+	for _, oldURL := range oldURLs {
+		if _, exists := keep[oldURL]; !exists {
+			if pubID, err := global.ExtractCloudinaryPublicID(oldURL); err == nil && pubID != "" {
+				toDelete = append(toDelete, pubID)
+			}
+		}
+	}
+
+	if len(toDelete) == 0 {
+		return
+	}
+
+	go func() {
+		bgCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		for _, pubID := range toDelete {
+			_ = s.imageDeleter(bgCtx, pubID)
+		}
+	}()
+}
+
+
+func (s *ProductService) CreateCategory(ctx context.Context, req CreateCategoryReq) (*Category, error) {
+	id := uuid.NewV7()
+
+	var parentID *uuid.UUID
+	if req.ParentID != nil && *req.ParentID != "" {
+		parsed, err := uuid.Parse(*req.ParentID)
+		if err != nil {
+			return nil, fmt.Errorf("invalid parent_id: %w", err)
+		}
+		parentID = &parsed
+	}
+
+	slug := generateSlug(req.Name)
+
+	query := `
+		INSERT INTO categories (id, parent_id, name, slug, description, image_url)
+		VALUES ($1, $2, $3, $4, $5, $6)
+		RETURNING id, parent_id, name, slug, COALESCE(description, ''), COALESCE(image_url, ''), is_active, created_at, updated_at
+	`
+
+	var cat Category
+	err := s.db.QueryRow(ctx, query, id, parentID, req.Name, slug, req.Description, req.ImageURL).Scan(
+		&cat.ID,
+		&cat.ParentID,
+		&cat.Name,
+		&cat.Slug,
+		&cat.Description,
+		&cat.ImageURL,
+		&cat.IsActive,
+		&cat.CreatedAt,
+		&cat.UpdatedAt,
+	)
+	if err != nil {
+		if isForeignKeyViolation(err) {
+			return nil, ErrCategoryNotFound
+		}
+		return nil, err
+	}
+
+	return &cat, nil
+}
+
+func (s *ProductService) ListCategories(ctx context.Context, onlyActive bool) ([]Category, error) {
+	query := `
+		SELECT id, parent_id, name, slug, COALESCE(description, ''), COALESCE(image_url, ''), is_active, created_at, updated_at
+		FROM categories
+	`
+	if onlyActive {
+		query += ` WHERE is_active = TRUE`
+	}
+	query += ` ORDER BY name ASC`
+
+	rows, err := s.db.Query(ctx, query)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	categories := make([]Category, 0)
+	for rows.Next() {
+		var cat Category
+		if err := rows.Scan(
+			&cat.ID,
+			&cat.ParentID,
+			&cat.Name,
+			&cat.Slug,
+			&cat.Description,
+			&cat.ImageURL,
+			&cat.IsActive,
+			&cat.CreatedAt,
+			&cat.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		categories = append(categories, cat)
+	}
+
+	return categories, rows.Err()
+}
+
+func (s *ProductService) UpdateCategory(ctx context.Context, id uuid.UUID, req UpdateCategoryReq) (*Category, error) {
+	setClauses := make([]string, 0)
+	args := make([]any, 0)
+	argIdx := 1
+
+	if req.ParentID != nil {
+		parsed, err := uuid.Parse(*req.ParentID)
+		if err != nil {
+			return nil, fmt.Errorf("invalid parent_id: %w", err)
+		}
+		setClauses = append(setClauses, fmt.Sprintf("parent_id = $%d", argIdx))
+		args = append(args, parsed)
+		argIdx++
+	}
+	if req.Name != nil {
+		setClauses = append(setClauses, fmt.Sprintf("name = $%d, slug = $%d", argIdx, argIdx+1))
+		args = append(args, *req.Name, generateSlug(*req.Name))
+		argIdx += 2
+	}
+	if req.Description != nil {
+		setClauses = append(setClauses, fmt.Sprintf("description = $%d", argIdx))
+		args = append(args, *req.Description)
+		argIdx++
+	}
+	if req.ImageURL != nil {
+		setClauses = append(setClauses, fmt.Sprintf("image_url = $%d", argIdx))
+		args = append(args, *req.ImageURL)
+		argIdx++
+	}
+	if req.IsActive != nil {
+		setClauses = append(setClauses, fmt.Sprintf("is_active = $%d", argIdx))
+		args = append(args, *req.IsActive)
+		argIdx++
+	}
+
+	if len(setClauses) == 0 {
+		return s.getCategoryByID(ctx, id)
+	}
+
+	setClauses = append(setClauses, "updated_at = NOW()")
+	args = append(args, id)
+
+	query := fmt.Sprintf(`
+		UPDATE categories
+		SET %s
+		WHERE id = $%d
+		RETURNING id, parent_id, name, slug, COALESCE(description, ''), COALESCE(image_url, ''), is_active, created_at, updated_at
+	`, strings.Join(setClauses, ", "), argIdx)
+
+	var cat Category
+	err := s.db.QueryRow(ctx, query, args...).Scan(
+		&cat.ID,
+		&cat.ParentID,
+		&cat.Name,
+		&cat.Slug,
+		&cat.Description,
+		&cat.ImageURL,
+		&cat.IsActive,
+		&cat.CreatedAt,
+		&cat.UpdatedAt,
+	)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, ErrCategoryNotFound
+		}
+		if isForeignKeyViolation(err) {
+			return nil, ErrCategoryNotFound
+		}
+		return nil, err
+	}
+
+	return &cat, nil
+}
+
+func (s *ProductService) getCategoryByID(ctx context.Context, id uuid.UUID) (*Category, error) {
+	query := `
+		SELECT id, parent_id, name, slug, COALESCE(description, ''), COALESCE(image_url, ''), is_active, created_at, updated_at
+		FROM categories
+		WHERE id = $1
+	`
+	var cat Category
+	err := s.db.QueryRow(ctx, query, id).Scan(
+		&cat.ID, &cat.ParentID, &cat.Name, &cat.Slug,
+		&cat.Description, &cat.ImageURL, &cat.IsActive, &cat.CreatedAt, &cat.UpdatedAt,
+	)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, ErrCategoryNotFound
+	}
+	return &cat, err
+}
+
+func (s *ProductService) DeleteCategory(ctx context.Context, id uuid.UUID) error {
+	cmd, err := s.db.Exec(ctx, `DELETE FROM categories WHERE id = $1`, id)
+	if err != nil {
+		if isForeignKeyViolation(err) {
+			return ErrCategoryHasProducts
+		}
+		return err
+	}
+	if cmd.RowsAffected() == 0 {
+		return ErrCategoryNotFound
+	}
+	return nil
+}
+
+func (s *ProductService) CreateProduct(ctx context.Context, sellerID uuid.UUID, req CreateProductReq) (*Product, error) {
+	id := uuid.NewV7()
+
+	categoryID, err := uuid.Parse(req.CategoryID)
+	if err != nil {
+		return nil, fmt.Errorf("invalid category_id: %w", err)
+	}
+
+	images := req.Images
+	if images == nil {
+		images = []string{}
+	}
+	attributes := req.Attributes
+	if attributes == nil {
+		attributes = map[string]any{}
+	}
+
+	slug := generateSlug(req.Name)
+
+	query := `
+		WITH inserted AS (
+			INSERT INTO products (
+				id, category_id, seller_id, name, slug, description,
+				sku, price, discount_price, stock, images, attributes
+			)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+			RETURNING *
+		)
+		SELECT
+			i.id, i.category_id, c.name, i.seller_id, i.name, i.slug,
+			COALESCE(i.description, ''), i.sku, i.price, i.discount_price,
+			i.stock, i.images, i.attributes, i.is_active, i.created_at, i.updated_at
+		FROM inserted i
+		JOIN categories c ON c.id = i.category_id
+	`
+
+	var p Product
+	err = s.db.QueryRow(
+		ctx, query,
+		id, categoryID, sellerID, req.Name, slug, req.Description,
+		strings.ToUpper(strings.TrimSpace(req.SKU)), req.Price, req.DiscountPrice,
+		req.Stock, images, attributes,
+	).Scan(
+		&p.ID, &p.CategoryID, &p.CategoryName, &p.SellerID, &p.Name, &p.Slug,
+		&p.Description, &p.SKU, &p.Price, &p.DiscountPrice,
+		&p.Stock, &p.Images, &p.Attributes, &p.IsActive, &p.CreatedAt, &p.UpdatedAt,
+	)
+	if err != nil {
+		if isUniqueViolation(err) {
+			return nil, ErrDuplicateSKU
+		}
+		if isForeignKeyViolation(err) {
+			return nil, ErrCategoryNotFound
+		}
+		return nil, err
+	}
+
+	s.invalidateProductCache(ctx, p.ID)
+
+	if s.indexer != nil {
+		go func(prod Product) {
+			bgCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			_ = s.indexer.IndexProduct(bgCtx, prod)
+		}(p)
+	}
+
+	return &p, nil
+}
+
+func (s *ProductService) GetProductByID(ctx context.Context, id uuid.UUID) (*Product, error) {
+	cacheKey := "product:detail:" + id.String()
+	if s.rdb != nil {
+		if cached, err := s.rdb.Get(ctx, cacheKey).Bytes(); err == nil {
+			var p Product
+			if json.Unmarshal(cached, &p) == nil {
+				return &p, nil
+			}
+		}
+	}
+
+	query := `
+		SELECT
+			p.id, p.category_id, c.name, p.seller_id, p.name, p.slug,
+			COALESCE(p.description, ''), p.sku, p.price, p.discount_price,
+			p.stock, p.images, p.attributes, p.is_active, p.created_at, p.updated_at
+		FROM products p
+		JOIN categories c ON c.id = p.category_id
+		WHERE p.id = $1 AND p.deleted_at IS NULL
+	`
+
+	var p Product
+	err := s.db.QueryRow(ctx, query, id).Scan(
+		&p.ID, &p.CategoryID, &p.CategoryName, &p.SellerID, &p.Name, &p.Slug,
+		&p.Description, &p.SKU, &p.Price, &p.DiscountPrice,
+		&p.Stock, &p.Images, &p.Attributes, &p.IsActive, &p.CreatedAt, &p.UpdatedAt,
+	)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, ErrProductNotFound
+		}
+		return nil, err
+	}
+
+	if s.rdb != nil {
+		if raw, err := json.Marshal(p); err == nil {
+			_ = s.rdb.Set(ctx, cacheKey, raw, 5*time.Minute).Err()
+		}
+	}
+
+	return &p, nil
+}
+
+func (s *ProductService) GetProductBySlug(ctx context.Context, slug string) (*Product, error) {
+	slug = strings.TrimSpace(strings.ToLower(slug))
+	if slug == "" {
+		return nil, ErrProductNotFound
+	}
+
+	slugCacheKey := "product:slug:" + slug
+	if s.rdb != nil {
+		if idStr, err := s.rdb.Get(ctx, slugCacheKey).Result(); err == nil {
+			if id, err := uuid.Parse(idStr); err == nil {
+				return s.GetProductByID(ctx, id)
+			}
+		}
+	}
+
+	var id uuid.UUID
+	err := s.db.QueryRow(ctx,
+		`SELECT id FROM products WHERE slug = $1 AND deleted_at IS NULL`,
+		slug,
+	).Scan(&id)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, ErrProductNotFound
+		}
+		return nil, err
+	}
+
+	if s.rdb != nil {
+		_ = s.rdb.Set(ctx, slugCacheKey, id.String(), 10*time.Minute).Err()
+	}
+
+	return s.GetProductByID(ctx, id)
+}
+
+type cachedProductList struct {
+	Products []Product `json:"products"`
+	Total    int64     `json:"total"`
+}
+
+func (s *ProductService) ListProducts(ctx context.Context, filter ProductFilterQuery) ([]Product, int64, error) {
+	if filter.Page < 1 {
+		filter.Page = 1
+	}
+	if filter.Limit < 1 {
+		filter.Limit = 12
+	} else if filter.Limit > 50 {
+		filter.Limit = 50
+	}
+	offset := (filter.Page - 1) * filter.Limit
+
+	filterJSON, _ := json.Marshal(filter)
+	hash := sha256.Sum256(filterJSON)
+	cacheKey := "products:list:" + hex.EncodeToString(hash[:12])
+
+	if s.rdb != nil {
+		if cached, err := s.rdb.Get(ctx, cacheKey).Bytes(); err == nil {
+			var res cachedProductList
+			if json.Unmarshal(cached, &res) == nil {
+				return res.Products, res.Total, nil
+			}
+		}
+	}
+
+	whereClauses := []string{"p.deleted_at IS NULL", "p.is_active = TRUE"}
+	args := make([]any, 0)
+	argIdx := 1
+
+	searchTerm := strings.TrimSpace(filter.Search)
+	if searchTerm != "" {
+		if s.indexer != nil {
+			matchedIDs, _, err := s.indexer.SearchProducts(ctx, searchTerm, 200, 0)
+			if err == nil {
+				if len(matchedIDs) == 0 {
+					return []Product{}, 0, nil
+				}
+				whereClauses = append(whereClauses, fmt.Sprintf("p.id = ANY($%d)", argIdx))
+				args = append(args, matchedIDs)
+				argIdx++
+			}
+		} else {
+			whereClauses = append(whereClauses, fmt.Sprintf("(p.name ILIKE $%d OR p.sku ILIKE $%d)", argIdx, argIdx))
+			args = append(args, "%"+searchTerm+"%")
+			argIdx++
+		}
+	}
+
+	if filter.CategoryID != "" {
+		catID, err := uuid.Parse(filter.CategoryID)
+		if err != nil {
+			return nil, 0, fmt.Errorf("invalid category_id filter: %w", err)
+		}
+		whereClauses = append(whereClauses, fmt.Sprintf("p.category_id = $%d", argIdx))
+		args = append(args, catID)
+		argIdx++
+	}
+
+	if filter.MinPrice > 0 {
+		whereClauses = append(whereClauses, fmt.Sprintf("COALESCE(p.discount_price, p.price) >= $%d", argIdx))
+		args = append(args, filter.MinPrice)
+		argIdx++
+	}
+
+	if filter.MaxPrice > 0 {
+		whereClauses = append(whereClauses, fmt.Sprintf("COALESCE(p.discount_price, p.price) <= $%d", argIdx))
+		args = append(args, filter.MaxPrice)
+		argIdx++
+	}
+
+	if filter.InStock {
+		whereClauses = append(whereClauses, "p.stock > 0")
+	}
+
+	whereSQL := strings.Join(whereClauses, " AND ")
+
+	var total int64
+	countQuery := fmt.Sprintf(`SELECT COUNT(*) FROM products p WHERE %s`, whereSQL)
+	if err := s.db.QueryRow(ctx, countQuery, args...).Scan(&total); err != nil {
+		return nil, 0, err
+	}
+	if total == 0 {
+		return []Product{}, 0, nil
+	}
+
+	orderBy := "p.created_at DESC"
+	switch filter.SortBy {
+	case "price_asc":
+		orderBy = "COALESCE(p.discount_price, p.price) ASC"
+	case "price_desc":
+		orderBy = "COALESCE(p.discount_price, p.price) DESC"
+	case "newest":
+		orderBy = "p.created_at DESC"
+	}
+
+	dataQuery := fmt.Sprintf(`
+		SELECT
+			p.id, p.category_id, c.name, p.seller_id, p.name, p.slug,
+			COALESCE(p.description, ''), p.sku, p.price, p.discount_price,
+			p.stock, p.images, p.attributes, p.is_active, p.created_at, p.updated_at
+		FROM products p
+		JOIN categories c ON c.id = p.category_id
+		WHERE %s
+		ORDER BY %s
+		LIMIT $%d OFFSET $%d
+	`, whereSQL, orderBy, argIdx, argIdx+1)
+
+	args = append(args, filter.Limit, offset)
+
+	rows, err := s.db.Query(ctx, dataQuery, args...)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+
+	products := make([]Product, 0)
+	for rows.Next() {
+		var p Product
+		if err := rows.Scan(
+			&p.ID, &p.CategoryID, &p.CategoryName, &p.SellerID, &p.Name, &p.Slug,
+			&p.Description, &p.SKU, &p.Price, &p.DiscountPrice,
+			&p.Stock, &p.Images, &p.Attributes, &p.IsActive, &p.CreatedAt, &p.UpdatedAt,
+		); err != nil {
+			return nil, 0, err
+		}
+		products = append(products, p)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, 0, err
+	}
+
+	if s.rdb != nil {
+		if raw, err := json.Marshal(cachedProductList{Products: products, Total: total}); err == nil {
+			_ = s.rdb.Set(ctx, cacheKey, raw, 2*time.Minute).Err()
+		}
+	}
+
+	return products, total, nil
+}
+
+func (s *ProductService) UpdateProduct(
+	ctx context.Context,
+	productID, userID uuid.UUID,
+	userRole string,
+	req UpdateProductReq,
+) (*Product, error) {
+	existing, err := s.GetProductByID(ctx, productID)
+	if err != nil {
+		return nil, err
+	}
+
+	if userRole != "admin" && existing.SellerID != userID {
+		return nil, ErrForbiddenAction
+	}
+
+	effectivePrice := existing.Price
+	if req.Price != nil {
+		effectivePrice = *req.Price
+	}
+	if req.DiscountPrice != nil && *req.DiscountPrice > effectivePrice {
+		return nil, ErrInvalidDiscount
+	}
+
+	setClauses := make([]string, 0)
+	args := make([]any, 0)
+	argIdx := 1
+
+	if req.CategoryID != nil {
+		catID, err := uuid.Parse(*req.CategoryID)
+		if err != nil {
+			return nil, fmt.Errorf("invalid category_id: %w", err)
+		}
+		setClauses = append(setClauses, fmt.Sprintf("category_id = $%d", argIdx))
+		args = append(args, catID)
+		argIdx++
+	}
+	if req.Name != nil {
+		setClauses = append(setClauses, fmt.Sprintf("name = $%d, slug = $%d", argIdx, argIdx+1))
+		args = append(args, *req.Name, generateSlug(*req.Name))
+		argIdx += 2
+	}
+	if req.Description != nil {
+		setClauses = append(setClauses, fmt.Sprintf("description = $%d", argIdx))
+		args = append(args, *req.Description)
+		argIdx++
+	}
+	if req.SKU != nil {
+		setClauses = append(setClauses, fmt.Sprintf("sku = $%d", argIdx))
+		args = append(args, strings.ToUpper(strings.TrimSpace(*req.SKU)))
+		argIdx++
+	}
+	if req.Price != nil {
+		setClauses = append(setClauses, fmt.Sprintf("price = $%d", argIdx))
+		args = append(args, *req.Price)
+		argIdx++
+	}
+	if req.DiscountPrice != nil {
+		setClauses = append(setClauses, fmt.Sprintf("discount_price = $%d", argIdx))
+		args = append(args, *req.DiscountPrice)
+		argIdx++
+	}
+	if req.Stock != nil {
+		setClauses = append(setClauses, fmt.Sprintf("stock = $%d", argIdx))
+		args = append(args, *req.Stock)
+		argIdx++
+	}
+	if req.Images != nil {
+		setClauses = append(setClauses, fmt.Sprintf("images = $%d", argIdx))
+		args = append(args, req.Images)
+		argIdx++
+	}
+	if req.Attributes != nil {
+		setClauses = append(setClauses, fmt.Sprintf("attributes = $%d", argIdx))
+		args = append(args, req.Attributes)
+		argIdx++
+	}
+	if req.IsActive != nil {
+		setClauses = append(setClauses, fmt.Sprintf("is_active = $%d", argIdx))
+		args = append(args, *req.IsActive)
+		argIdx++
+	}
+
+	if len(setClauses) == 0 {
+		return existing, nil
+	}
+
+	setClauses = append(setClauses, "updated_at = NOW()")
+	args = append(args, productID)
+
+	query := fmt.Sprintf(`
+		WITH updated AS (
+			UPDATE products
+			SET %s
+			WHERE id = $%d AND deleted_at IS NULL
+			RETURNING *
+		)
+		SELECT
+			u.id, u.category_id, c.name, u.seller_id, u.name, u.slug,
+			COALESCE(u.description, ''), u.sku, u.price, u.discount_price,
+			u.stock, u.images, u.attributes, u.is_active, u.created_at, u.updated_at
+		FROM updated u
+		JOIN categories c ON c.id = u.category_id
+	`, strings.Join(setClauses, ", "), argIdx)
+
+	var updated Product
+	err = s.db.QueryRow(ctx, query, args...).Scan(
+		&updated.ID, &updated.CategoryID, &updated.CategoryName, &updated.SellerID, &updated.Name, &updated.Slug,
+		&updated.Description, &updated.SKU, &updated.Price, &updated.DiscountPrice,
+		&updated.Stock, &updated.Images, &updated.Attributes, &updated.IsActive, &updated.CreatedAt, &updated.UpdatedAt,
+	)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, ErrProductNotFound
+		}
+		if isUniqueViolation(err) {
+			return nil, ErrDuplicateSKU
+		}
+		if isForeignKeyViolation(err) {
+			return nil, ErrCategoryNotFound
+		}
+		return nil, err
+	}
+
+	if req.Images != nil {
+		s.cleanupRemovedImages(existing.Images, req.Images)
+	}
+
+	s.invalidateProductCache(ctx, updated.ID)
+
+	if s.indexer != nil {
+		go func(prod Product) {
+			bgCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			_ = s.indexer.IndexProduct(bgCtx, prod)
+		}(updated)
+	}
+
+	return &updated, nil
+}
+
+func (s *ProductService) DeleteProduct(ctx context.Context, productID, userID uuid.UUID, userRole string) error {
+	existing, err := s.GetProductByID(ctx, productID)
+	if err != nil {
+		return err
+	}
+
+	if userRole != "admin" && existing.SellerID != userID {
+		return ErrForbiddenAction
+	}
+
+	cmd, err := s.db.Exec(ctx, `
+		UPDATE products
+		SET deleted_at = NOW(), is_active = FALSE, updated_at = NOW()
+		WHERE id = $1 AND deleted_at IS NULL
+	`, productID)
+	if err != nil {
+		return err
+	}
+	if cmd.RowsAffected() == 0 {
+		return ErrProductNotFound
+	}
+
+	s.invalidateProductCache(ctx, productID)
+
+	if s.indexer != nil {
+		go func(id uuid.UUID) {
+			bgCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			_ = s.indexer.DeleteProduct(bgCtx, id)
+		}(productID)
+	}
+
+	return nil
+}

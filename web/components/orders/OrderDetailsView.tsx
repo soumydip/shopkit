@@ -16,11 +16,11 @@ import {
 import { toast } from "sonner";
 import { useMe } from "@/hooks/useAuth";
 import {
-  useOrderDetails,
   useCancelOrder,
   useCreatePaymentOrder,
   useVerifyRazorpayPayment,
   loadRazorpayScript,
+  useOrderDetails,
 } from "@/hooks/useOrders";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
@@ -134,14 +134,13 @@ export function OrderDetailsView({ orderId }: { orderId: string }) {
   const handlePayNow = async () => {
     try {
       const payRes = await createPaymentOrder(order.id);
-      const payData = (payRes?.data ?? payRes) as Record<string, unknown>;
 
-      const razorpayOrderId = String(payData?.razorpay_order_id ?? "");
+      const razorpayOrderId = payRes.order_id;
       const amountInPaise = Number(
-        payData?.amount_in_paise ?? Math.round(order.total_amount * 100),
+        payRes?.amount_in_paise ?? Math.round(order.total_amount * 100),
       );
       const keyId = String(
-        payData?.razorpay_key_id ??
+        payRes?.razorpay_key_id ??
           process.env.NEXT_PUBLIC_RAZORPAY_KEY_ID ??
           "",
       );
@@ -166,7 +165,7 @@ export function OrderDetailsView({ orderId }: { orderId: string }) {
       const rzp = new RazorpayConstructor({
         key: keyId,
         amount: amountInPaise,
-        currency: String(payData?.currency ?? "INR"),
+        currency: String(payRes?.currency ?? "INR"),
         name: "Shopkit",
         description: `Order #${order.order_number ?? order.id.slice(0, 8).toUpperCase()}`,
         order_id: razorpayOrderId,
@@ -192,8 +191,7 @@ export function OrderDetailsView({ orderId }: { orderId: string }) {
       });
 
       rzp.open();
-    } catch {
-    }
+    } catch {}
   };
 
   const items = order.items ?? [];

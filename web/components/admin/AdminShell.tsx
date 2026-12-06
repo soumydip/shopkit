@@ -22,6 +22,7 @@ const ADMIN_NAV = [
   { href: "/admin/categories", label: "Categories", icon: FolderTree },
   { href: "/admin/products", label: "All Products", icon: Package },
   { href: "/admin/orders", label: "All Orders", icon: ShoppingBag },
+  { href: "/admin/users", label: "Users", icon: ShieldCheck },
 ];
 
 export function AdminShell({ children }: { children: React.ReactNode }) {
@@ -64,10 +65,11 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
             </Link>
           )}
         </div>
-        <div className="hidden">{children}</div>
       </div>
     );
   }
+
+  const canRenderPage = !showLoading && isAdmin;
 
   return (
     <div className="min-h-screen bg-muted/20">
@@ -139,7 +141,16 @@ export function AdminShell({ children }: { children: React.ReactNode }) {
           </nav>
         </aside>
 
-        <main className="lg:col-span-9 xl:col-span-10">{children}</main>
+        <main className="lg:col-span-9 xl:col-span-10">
+          {canRenderPage ? (
+            children
+          ) : (
+            <div className="space-y-4">
+              <Skeleton className="h-8 w-48" />
+              <Skeleton className="h-64 w-full" />
+            </div>
+          )}
+        </main>
       </div>
     </div>
   );

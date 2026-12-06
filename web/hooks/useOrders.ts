@@ -1,8 +1,39 @@
-import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+"use client";
+
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import api, { ApiError } from "@/lib/api";
-import { useMe } from "@/hooks/useAuth";
-import { Order, PaymentMethod, ShippingAddress } from "@/types/payment.types";
+
+import { Order, PaymentMethod } from "@/types/payment.types";
+import api from "@/lib/api";
+
+export interface PlaceOrderPayload {
+  payment_method: PaymentMethod | string;
+  shipping_address?: Record<string, unknown> | string;
+  address_id?: string;
+  coupon_code?: string;
+  notes?: string;
+  [key: string]: unknown;
+}
+
+export interface CreateRazorpayOrderResponse {
+  payment_id: string;
+  order_id: string;
+  order_number: string;
+  razorpay_order_id: string;
+  razorpay_key_id: string;
+  amount: number;
+  amount_in_paise: number;
+  currency: string;
+}
+
+export interface VerifyRazorpayPaymentPayload {
+  order_id: string;
+  razorpay_order_id: string;
+  razorpay_payment_id: string;
+  razorpay_signature: string;
+}
+
+export type CancelOrderInput = string | { orderId: string; reason?: string };
 
 export function loadRazorpayScript(): Promise<boolean> {
   return new Promise((resolve) => {
@@ -10,8 +41,16 @@ export function loadRazorpayScript(): Promise<boolean> {
       resolve(false);
       return;
     }
-    if ((window as unknown as Record<string, unknown>).Razorpay) {
+    if ((window as unknown as { Razorpay?: unknown }).Razorpay) {
       resolve(true);
+      return;
+    }
+    const existingScript = document.querySelector(
+      'script[src="https://checkout.razorpay.com/v1/checkout.js"]',
+    );
+    if (existingScript) {
+      existingScript.addEventListener("load", () => resolve(true));
+      existingScript.addEventListener("error", () => resolve(false));
       return;
     }
 
@@ -24,39 +63,30 @@ export function loadRazorpayScript(): Promise<boolean> {
   });
 }
 
-export interface PlaceOrderPayload {
-  shipping_address: ShippingAddress;
-  payment_method: PaymentMethod;
-}
-
 export function usePlaceOrder() {
   const queryClient = useQueryClient();
 
   return useMutation({
     mutationFn: async (payload: PlaceOrderPayload) => {
       const { data } = await api.post("/orders/checkout", payload);
-      return data;
+      return (data?.data?.order ?? data?.data ?? data) as Order;
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["cart"] });
       queryClient.invalidateQueries({ queryKey: ["orders"] });
-    },
-    onError: (err: ApiError) => {
-      toast.error(err.message || "Failed to place order");
+      queryClient.invalidateQueries({ queryKey: ["products"] });
     },
   });
 }
 
 export function useCreatePaymentOrder() {
   return useMutation({
-    mutationFn: async (orderId: string) => {
+    mutationFn: async (input: string | { order_id: string }) => {
+      const orderId = typeof input === "string" ? input : input.order_id;
       const { data } = await api.post("/payments/create-order", {
         order_id: orderId,
       });
-      return data;
-    },
-    onError: (err: ApiError) => {
-      toast.error(err.message || "Failed to initiate payment");
+      return (data?.data ?? data) as CreateRazorpayOrderResponse;
     },
   });
 }
@@ -65,52 +95,55 @@ export function useVerifyRazorpayPayment() {
   const queryClient = useQueryClient();
 
   return useMutation({
-    mutationFn: async (payload: {
-      order_id: string;
-      razorpay_order_id: string;
-      razorpay_payment_id: string;
-      razorpay_signature: string;
-    }) => {
+    mutationFn: async (payload: VerifyRazorpayPaymentPayload) => {
       const { data } = await api.post("/payments/verify", payload);
-      return data;
+      return data?.data ?? data;
     },
     onSuccess: (_data, variables) => {
-      queryClient.invalidateQueries({ queryKey: ["cart"] });
       queryClient.invalidateQueries({ queryKey: ["orders"] });
       queryClient.invalidateQueries({
         queryKey: ["order", variables.order_id],
       });
     },
-    onError: (err: ApiError) => {
-      toast.error(err.message || "Payment verification failed");
-    },
   });
 }
 
 export function useMyOrders() {
-  const { data: user } = useMe();
-
   return useQuery({
     queryKey: ["orders"],
-    enabled: Boolean(user),
     queryFn: async () => {
       const { data } = await api.get("/orders");
-      const raw = data?.data?.orders ?? data?.data ?? [];
-      return (Array.isArray(raw) ? raw : []) as Order[];
+      return (data?.data?.orders ?? data?.data ?? []) as Order[];
+    },
+    refetchInterval: (query) => {
+      const orders = query.state.data ?? [];
+      const hasPendingOnline = orders.some(
+        (order) =>
+          order.payment_method.toLowerCase() !== "cod" &&
+          order.payment_status.toLowerCase() === "pending" &&
+          order.status.toLowerCase() === "pending",
+      );
+      return hasPendingOnline ? 5000 : false;
     },
   });
 }
 
-export function useOrderDetails(orderId: string) {
-  const { data: user } = useMe();
-
+export function useOrderDetails(orderId?: string | null) {
   return useQuery({
     queryKey: ["order", orderId],
-    enabled: Boolean(user && orderId),
+    enabled: Boolean(orderId),
     queryFn: async () => {
       const { data } = await api.get(`/orders/${orderId}`);
-      const orderObj = data?.data?.order ?? data?.data ?? data;
-      return orderObj as Order;
+      return (data?.data?.order ?? data?.data ?? data) as Order;
+    },
+    refetchInterval: (query) => {
+      const order = query.state.data;
+      if (!order) return false;
+      const isPendingOnline =
+        order.payment_method.toLowerCase() !== "cod" &&
+        order.payment_status.toLowerCase() === "pending" &&
+        order.status.toLowerCase() === "pending";
+      return isPendingOnline ? 5000 : false;
     },
   });
 }
@@ -119,23 +152,116 @@ export function useCancelOrder() {
   const queryClient = useQueryClient();
 
   return useMutation({
-    mutationFn: async ({
-      orderId,
-      reason = "Cancelled by customer",
-    }: {
-      orderId: string;
-      reason?: string;
-    }) => {
-      const { data } = await api.post(`/orders/${orderId}/cancel`, { reason });
+    mutationFn: async (input: CancelOrderInput) => {
+      const orderId = typeof input === "string" ? input : input.orderId;
+      const reason = typeof input === "string" ? undefined : input.reason;
+
+      const { data } = await api.post(
+        `/orders/${orderId}/cancel`,
+        reason ? { reason } : {},
+      );
       return data;
     },
-    onSuccess: (_data, { orderId }) => {
-      toast.success("Order cancelled successfully");
+    onSuccess: (_data, input) => {
+      const orderId = typeof input === "string" ? input : input.orderId;
+      toast.success("Order cancelled and stock restored");
       queryClient.invalidateQueries({ queryKey: ["orders"] });
       queryClient.invalidateQueries({ queryKey: ["order", orderId] });
+      queryClient.invalidateQueries({ queryKey: ["products"] });
     },
-    onError: (err: ApiError) => {
-      toast.error(err.message || "Failed to cancel order");
+    onError: (err: unknown) => {
+      const message =
+        (err as { response?: { data?: { message?: string } } })?.response?.data
+          ?.message ?? "Failed to cancel order";
+      toast.error(message);
+    },
+  });
+}
+
+export function useRetryRazorpayPayment() {
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: async (order: Order) => {
+      const loaded = await loadRazorpayScript();
+      const RazorpayConstructor = (
+        window as unknown as {
+          Razorpay?: new (options: Record<string, unknown>) => {
+            open: () => void;
+          };
+        }
+      ).Razorpay;
+
+      if (!loaded || !RazorpayConstructor) {
+        throw new Error("Razorpay SDK failed to load. Check your connection.");
+      }
+
+      const { data } = await api.post("/payments/create-order", {
+        order_id: order.id,
+      });
+      const rzpData = (data?.data ?? data) as CreateRazorpayOrderResponse;
+
+      return new Promise<void>((resolve, reject) => {
+        const options = {
+          key: rzpData.razorpay_key_id,
+          amount: rzpData.amount_in_paise,
+          currency: rzpData.currency || "INR",
+          name: "Shopkit",
+          description: `Order #${rzpData.order_number}`,
+          order_id: rzpData.razorpay_order_id,
+          handler: async (response: {
+            razorpay_order_id: string;
+            razorpay_payment_id: string;
+            razorpay_signature: string;
+          }) => {
+            try {
+              await api.post("/payments/verify", {
+                order_id: order.id,
+                razorpay_order_id: response.razorpay_order_id,
+                razorpay_payment_id: response.razorpay_payment_id,
+                razorpay_signature: response.razorpay_signature,
+              });
+              toast.success("Payment verified! Order confirmed.");
+              queryClient.invalidateQueries({ queryKey: ["orders"] });
+              queryClient.invalidateQueries({ queryKey: ["order", order.id] });
+              resolve();
+            } catch (verifyErr) {
+              toast.error(
+                "Payment captured, syncing status via webhook shortly...",
+              );
+              queryClient.invalidateQueries({ queryKey: ["orders"] });
+              queryClient.invalidateQueries({ queryKey: ["order", order.id] });
+              reject(verifyErr);
+            }
+          },
+          modal: {
+            ondismiss: () => {
+              toast.info("Payment window closed. You can retry anytime.");
+              queryClient.invalidateQueries({ queryKey: ["orders"] });
+              queryClient.invalidateQueries({ queryKey: ["order", order.id] });
+              resolve();
+            },
+          },
+          theme: {
+            color: "#0f172a",
+          },
+        };
+
+        const rzp = new RazorpayConstructor(options);
+        rzp.open();
+      });
+    },
+    onError: (err: unknown) => {
+      const message =
+        (
+          err as {
+            response?: { data?: { message?: string } };
+            message?: string;
+          }
+        )?.response?.data?.message ??
+        (err as { message?: string })?.message ??
+        "Could not initiate payment";
+      toast.error(message);
     },
   });
 }

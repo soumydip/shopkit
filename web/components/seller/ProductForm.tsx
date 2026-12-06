@@ -17,6 +17,7 @@ import {
   CheckCircle2,
   AlertCircle,
   RotateCcw,
+  Wand2,
 } from "lucide-react";
 import { toast } from "sonner";
 import {
@@ -69,6 +70,46 @@ interface UploadQueueItem {
 interface CategoryOption {
   category: Category;
   depth: number;
+}
+
+const STOP_WORDS = new Set([
+  "the",
+  "and",
+  "for",
+  "with",
+  "of",
+  "in",
+  "a",
+  "an",
+]);
+
+function buildSkuFromDetails(
+  productName: string,
+  attributes: AttributePair[],
+): string {
+  const nameTokens = productName
+    .toUpperCase()
+    .replace(/[^A-Z0-9\s]/g, " ")
+    .split(/\s+/)
+    .filter((word) => word.length > 0 && !STOP_WORDS.has(word.toLowerCase()))
+    .slice(0, 3)
+    .map((word, idx) => word.slice(0, idx === 0 ? 4 : 3));
+
+  const attrTokens = attributes
+    .map((attr) => attr.value.trim())
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((val) =>
+      val
+        .toUpperCase()
+        .replace(/[^A-Z0-9]/g, "")
+        .slice(0, 4),
+    )
+    .filter(Boolean);
+
+  const uniqueSuffix = Math.random().toString(36).substring(2, 5).toUpperCase();
+
+  return [...nameTokens, ...attrTokens, uniqueSuffix].join("-");
 }
 
 function buildCategoryTree(categories: Category[]): CategoryOption[] {
@@ -129,6 +170,7 @@ export function ProductForm({ initialProduct }: { initialProduct?: Product }) {
     handleSubmit,
     reset,
     watch,
+    setValue,
     formState: { errors },
   } = useForm<ProductFormInput, unknown, ProductFormValues>({
     resolver: zodResolver(productSchema),
@@ -149,7 +191,9 @@ export function ProductForm({ initialProduct }: { initialProduct?: Product }) {
     [categoryList],
   );
 
+  const watchedName = watch("name");
   const watchedCategoryId = watch("category_id");
+
   const selectedCategoryPath = useMemo(() => {
     if (typeof watchedCategoryId !== "string" || !watchedCategoryId) return "";
     const map = new Map<string, Category>();
@@ -189,6 +233,18 @@ export function ProductForm({ initialProduct }: { initialProduct?: Product }) {
     }
   }, [initialProduct, reset]);
 
+  const handleGenerateSku = () => {
+    const cleanName = typeof watchedName === "string" ? watchedName.trim() : "";
+    if (cleanName.length < 2) {
+      toast.error("Please enter a product title first to generate SKU");
+      return;
+    }
+
+    const generated = buildSkuFromDetails(cleanName, attributes);
+    setValue("sku", generated, { shouldValidate: true, shouldDirty: true });
+    toast.success(`SKU generated: ${generated}`);
+  };
+
   // সিঙ্গেল ইমেজ কমপ্রেস ও আপলোড করার ফাংশন
   const processSingleUpload = async (itemId: string, rawFile: File) => {
     setUploadQueue((prev) =>
@@ -227,6 +283,7 @@ export function ProductForm({ initialProduct }: { initialProduct?: Product }) {
     }
   };
 
+  // ফাইল সিলেক্ট করার সাথে সাথেই প্যারালাল আপলোড শুরু
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(e.target.files ?? []);
     e.target.value = "";
@@ -307,7 +364,7 @@ export function ProductForm({ initialProduct }: { initialProduct?: Product }) {
 
     const payload = {
       name: values.name,
-      sku: values.sku,
+      sku: values.sku.trim().toUpperCase(),
       category_id: values.category_id,
       price: values.price,
       discount_price:
@@ -328,6 +385,7 @@ export function ProductForm({ initialProduct }: { initialProduct?: Product }) {
       }
       router.push("/seller/products");
     } catch {
+      // Error toast হুক থেকে দেখানো হয়েছে
     }
   };
 
@@ -376,10 +434,21 @@ export function ProductForm({ initialProduct }: { initialProduct?: Product }) {
                 </div>
 
                 <div className="space-y-1.5">
-                  <Label htmlFor="sku">SKU Code</Label>
+                  <div className="flex items-center justify-between gap-2">
+                    <Label htmlFor="sku">SKU Code</Label>
+                    <button
+                      type="button"
+                      onClick={handleGenerateSku}
+                      className="inline-flex items-center gap-1 text-[11px] font-semibold text-primary transition-colors hover:text-primary/80"
+                    >
+                      <Wand2 className="h-3 w-3" />
+                      Auto-Generate
+                    </button>
+                  </div>
                   <Input
                     id="sku"
                     placeholder="APPL-MBA-M2-256"
+                    className="font-mono uppercase"
                     {...register("sku")}
                   />
                   {errors.sku && (

@@ -1,7 +1,7 @@
-import { OrdersView } from "@/components/orders/OrdersView";
+import CustomerOrdersPage from "@/components/orders/OrdersView";
 
 export const instant = false;
 
 export default function OrdersPage() {
-  return <OrdersView />;
+  return <CustomerOrdersPage />;
 }

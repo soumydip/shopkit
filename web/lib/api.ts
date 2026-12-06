@@ -11,6 +11,12 @@ export interface ApiResponse<T> {
   message: string;
   data: T;
 }
+type ForbiddenHandler = () => void;
+let onForbidden: ForbiddenHandler | null = null;
+let lastForbiddenAt = 0;
+export function setForbiddenHandler(fn: ForbiddenHandler | null) {
+  onForbidden = fn;
+}
 
 const baseURL = process.env.NEXT_PUBLIC_API_BASE_URL;
 
@@ -75,6 +81,15 @@ api.interceptors.response.use(
 
       if (!isPublicAuthPage && !isAuthCheck) {
         window.location.href = "/login";
+      }
+    }
+
+    if (apiError.status === 403 && typeof window !== "undefined") {
+      const isMeCall = error.config?.url?.includes("/auth/me");
+      const now = Date.now();
+      if (!isMeCall && now - lastForbiddenAt > 3000) {
+        lastForbiddenAt = now;
+        onForbidden?.();
       }
     }
 

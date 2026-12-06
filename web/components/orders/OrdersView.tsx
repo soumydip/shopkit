@@ -2,383 +2,325 @@
 
 import { useState } from "react";
 import Link from "next/link";
-import Image from "next/image";
-import { useRouter } from "next/navigation";
 import {
-  Package,
-  ChevronRight,
-  CreditCard,
   Clock,
-  CheckCircle2,
+  CreditCard,
+  Loader2,
+  Package,
+  RefreshCw,
   XCircle,
-  Truck,
-  ShoppingBag,
+  CheckCircle2,
+  AlertTriangle,
+  ExternalLink,
 } from "lucide-react";
-import { toast } from "sonner";
-import { useMe } from "@/hooks/useAuth";
 import {
+  useCancelOrder,
   useMyOrders,
-  useCreatePaymentOrder,
-  useVerifyRazorpayPayment,
-  loadRazorpayScript,
+  useRetryRazorpayPayment,
 } from "@/hooks/useOrders";
-import { Order } from "@/types/checkout.types";
-import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
-import { Badge } from "@/components/ui/badge";
-import { Card, CardContent } from "@/components/ui/card";
-import { Separator } from "@/components/ui/separator";
-import { Skeleton } from "@/components/ui/skeleton";
+import { Card, CardContent, CardHeader } from "@/components/ui/card";
+import { Order } from "@/types/payment.types";
 
-type FilterTab = "all" | "active" | "delivered" | "cancelled";
+function getMinutesLeft(createdAt: string): number {
+  const createdTime = new Date(createdAt).getTime();
+  const expiresAt = createdTime + 30 * 60 * 1000;
+  const diffMs = expiresAt - Date.now();
+  return Math.max(0, Math.ceil(diffMs / 60000));
+}
 
-export function getOrderStatusBadge(status: string) {
-  const normalized = status.toLowerCase();
-  switch (normalized) {
-    case "confirmed":
-    case "processing":
+function PaymentBadge({ order }: { order: Order }) {
+  if (order.payment_method.toLowerCase() === "cod") {
+    return (
+      <span className="inline-flex items-center gap-1 rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-medium text-slate-700">
+        Cash on Delivery
+      </span>
+    );
+  }
+
+  switch (order.payment_status.toLowerCase()) {
+    case "paid":
       return (
-        <Badge className="gap-1 bg-blue-600/10 text-blue-600 hover:bg-blue-600/15">
-          <CheckCircle2 className="h-3 w-3" />
-          {status.toUpperCase()}
-        </Badge>
+        <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2.5 py-0.5 text-xs font-semibold text-emerald-700">
+          <CheckCircle2 className="h-3.5 w-3.5" />
+          Paid
+        </span>
       );
-    case "shipped":
+    case "failed":
       return (
-        <Badge className="gap-1 bg-purple-600/10 text-purple-600 hover:bg-purple-600/15">
-          <Truck className="h-3 w-3" />
-          SHIPPED
-        </Badge>
+        <span className="inline-flex items-center gap-1 rounded-full bg-rose-100 px-2.5 py-0.5 text-xs font-semibold text-rose-700">
+          <AlertTriangle className="h-3.5 w-3.5" />
+          Payment Failed
+        </span>
       );
-    case "delivered":
+    case "expired":
       return (
-        <Badge className="gap-1 bg-emerald-600/10 text-emerald-600 hover:bg-emerald-600/15">
-          <CheckCircle2 className="h-3 w-3" />
-          DELIVERED
-        </Badge>
+        <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2.5 py-0.5 text-xs font-semibold text-amber-800">
+          <Clock className="h-3.5 w-3.5" />
+          Payment Expired
+        </span>
       );
-    case "cancelled":
+    case "refund_pending":
       return (
-        <Badge variant="destructive" className="gap-1">
-          <XCircle className="h-3 w-3" />
-          CANCELLED
-        </Badge>
+        <span className="inline-flex items-center gap-1 rounded-full bg-purple-100 px-2.5 py-0.5 text-xs font-semibold text-purple-700">
+          Refund Pending
+        </span>
       );
     default:
       return (
-        <Badge variant="secondary" className="gap-1">
-          <Clock className="h-3 w-3" />
-          {status.toUpperCase()}
-        </Badge>
+        <span className="inline-flex items-center gap-1.5 rounded-full bg-amber-100 px-2.5 py-0.5 text-xs font-semibold text-amber-800">
+          <RefreshCw className="h-3 w-3 animate-spin" />
+          Awaiting Payment
+        </span>
       );
   }
 }
 
-export function OrdersView() {
-  const router = useRouter();
-  const { data: user } = useMe();
-  const { data: orders, isLoading } = useMyOrders();
-  const { mutateAsync: createPaymentOrder } = useCreatePaymentOrder();
-  const { mutateAsync: verifyPayment } = useVerifyRazorpayPayment();
+export default function CustomerOrdersPage() {
+  const { data: orders, isLoading, isError } = useMyOrders();
+  const { mutate: cancelOrder, isPending: isCancelling } = useCancelOrder();
+  const { mutate: retryPayment, isPending: isPaying } =
+    useRetryRazorpayPayment();
 
-  const [activeTab, setActiveTab] = useState<FilterTab>("all");
-  const [payingOrderId, setPayingOrderId] = useState<string | null>(null);
+  const [activeOrderId, setActiveOrderId] = useState<string | null>(null);
 
-  const handleRetryPayment = async (order: Order) => {
-    try {
-      setPayingOrderId(order.id);
-      const payRes = await createPaymentOrder(order.id);
-      const payData = (payRes?.data ?? payRes) as Record<string, unknown>;
+  const handleCancel = (orderId: string) => {
+    const confirmed = window.confirm(
+      "Are you sure you want to cancel this order? Reserved items will be returned to stock.",
+    );
+    if (!confirmed) return;
 
-      const razorpayOrderId = String(payData?.razorpay_order_id ?? "");
-      const amountInPaise = Number(
-        payData?.amount_in_paise ?? Math.round(order.total_amount * 100),
-      );
-      const keyId = String(
-        payData?.razorpay_key_id ??
-          process.env.NEXT_PUBLIC_RAZORPAY_KEY_ID ??
-          "",
-      );
+    setActiveOrderId(orderId);
+    cancelOrder(orderId, {
+      onSettled: () => setActiveOrderId(null),
+    });
+  };
 
-      if (!razorpayOrderId || !keyId) {
-        toast.error("Unable to initialize payment gateway");
-        return;
-      }
-
-      const sdkLoaded = await loadRazorpayScript();
-      if (!sdkLoaded) {
-        toast.error("Failed to load Razorpay SDK");
-        return;
-      }
-
-      const RazorpayConstructor = (
-        window as unknown as {
-          Razorpay: new (opts: unknown) => { open: () => void };
-        }
-      ).Razorpay;
-
-      const rzp = new RazorpayConstructor({
-        key: keyId,
-        amount: amountInPaise,
-        currency: String(payData?.currency ?? "INR"),
-        name: "Shopkit",
-        description: `Order #${order.order_number ?? order.id.slice(0, 8).toUpperCase()}`,
-        order_id: razorpayOrderId,
-        prefill: {
-          name: order.shipping_address?.full_name ?? user?.name ?? "",
-          email: user?.email ?? "",
-          contact: order.shipping_address?.phone ?? "",
-        },
-        theme: { color: "#18181b" },
-        handler: async (paymentResponse: {
-          razorpay_order_id: string;
-          razorpay_payment_id: string;
-          razorpay_signature: string;
-        }) => {
-          await verifyPayment({
-            order_id: order.id,
-            razorpay_order_id: paymentResponse.razorpay_order_id,
-            razorpay_payment_id: paymentResponse.razorpay_payment_id,
-            razorpay_signature: paymentResponse.razorpay_signature,
-          });
-          toast.success("Payment successful! Order confirmed.");
-        },
-      });
-
-      rzp.open();
-    } catch {
-    } finally {
-      setPayingOrderId(null);
-    }
+  const handleRetryPay = (order: Order) => {
+    setActiveOrderId(order.id);
+    retryPayment(order, {
+      onSettled: () => setActiveOrderId(null),
+    });
   };
 
   if (isLoading) {
     return (
-      <div className="space-y-6">
-        <Skeleton className="h-9 w-48" />
-        <div className="space-y-4">
-          {Array.from({ length: 3 }).map((_, idx) => (
-            <Skeleton key={idx} className="h-44 w-full rounded-xl" />
-          ))}
-        </div>
+      <div className="mx-auto flex min-h-[50vh] max-w-4xl items-center justify-center">
+        <Loader2 className="h-7 w-7 animate-spin text-primary" />
       </div>
     );
   }
 
-  const allOrders = orders ?? [];
+  if (isError) {
+    return (
+      <div className="mx-auto max-w-4xl px-4 py-12 text-center">
+        <p className="text-sm text-destructive">
+          Failed to load your orders. Please refresh the page.
+        </p>
+      </div>
+    );
+  }
 
-  const filteredOrders = allOrders.filter((order) => {
-    const st = order.status.toLowerCase();
-    if (activeTab === "active") {
-      return ["pending", "confirmed", "processing", "shipped"].includes(st);
-    }
-    if (activeTab === "delivered") return st === "delivered";
-    if (activeTab === "cancelled") return st === "cancelled";
-    return true;
-  });
-
-  const tabs: { key: FilterTab; label: string }[] = [
-    { key: "all", label: `All (${allOrders.length})` },
-    { key: "active", label: "Active" },
-    { key: "delivered", label: "Delivered" },
-    { key: "cancelled", label: "Cancelled" },
-  ];
+  const orderList = orders ?? [];
 
   return (
-    <div className="space-y-6">
-      {/* Header & Filter Pills */}
-      <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
+    <div className="mx-auto max-w-4xl space-y-6 px-4 py-8">
+      <div className="flex items-center justify-between">
         <div>
-          <h1 className="text-2xl font-bold tracking-tight sm:text-3xl">
-            My Orders
-          </h1>
+          <h1 className="text-2xl font-bold tracking-tight">My Orders</h1>
           <p className="text-sm text-muted-foreground">
-            Track, manage, and view details of your purchases
+            Track order status, complete pending payments, or manage
+            cancellations
           </p>
         </div>
-
-        <div className="flex flex-wrap gap-2">
-          {tabs.map((tab) => (
-            <button
-              key={tab.key}
-              type="button"
-              onClick={() => setActiveTab(tab.key)}
-              className={cn(
-                "rounded-full px-3.5 py-1.5 text-xs font-semibold transition-colors",
-                activeTab === tab.key
-                  ? "bg-primary text-primary-foreground"
-                  : "bg-muted text-muted-foreground hover:text-foreground",
-              )}
-            >
-              {tab.label}
-            </button>
-          ))}
-        </div>
+        <Link href="/">
+          <Button variant="outline" size="sm">
+            Continue Shopping
+          </Button>
+        </Link>
       </div>
 
-      {/* Empty State */}
-      {filteredOrders.length === 0 ? (
-        <div className="flex min-h-[45vh] flex-col items-center justify-center rounded-2xl border border-dashed bg-muted/20 px-4 py-16 text-center">
-          <div className="flex h-14 w-14 items-center justify-center rounded-full bg-primary/10 text-primary">
-            <ShoppingBag className="h-7 w-7" />
-          </div>
-          <h2 className="mt-4 text-lg font-bold">No orders found</h2>
-          <p className="mt-1 max-w-sm text-sm text-muted-foreground">
-            {activeTab === "all"
-              ? "You haven't placed any orders yet. Start exploring our products!"
-              : `You don't have any ${activeTab} orders right now.`}
-          </p>
-          <Button className="mt-5" onClick={() => router.push("/")}>
-            Start Shopping
-          </Button>
-        </div>
+      {orderList.length === 0 ? (
+        <Card>
+          <CardContent className="flex flex-col items-center justify-center py-14 text-center">
+            <Package className="h-10 w-10 text-muted-foreground" />
+            <h2 className="mt-3 text-base font-semibold">No orders yet</h2>
+            <p className="mt-1 text-xs text-muted-foreground">
+              When you place an order, it will appear here with live updates.
+            </p>
+            <Link href="/" className="mt-4">
+              <Button size="sm">Browse Products</Button>
+            </Link>
+          </CardContent>
+        </Card>
       ) : (
-        /* Orders List */
         <div className="space-y-4">
-          {filteredOrders.map((order) => {
-            const items = order.items ?? [];
-            const isOnlineUnpaid =
-              order.payment_method.toLowerCase() !== "cod" &&
-              order.payment_status.toLowerCase() !== "paid" &&
-              order.status.toLowerCase() !== "cancelled";
+          {orderList.map((order) => {
+            const normalizedStatus = order.status.toLowerCase();
+            const normalizedPayStatus = order.payment_status.toLowerCase();
+            const normalizedMethod = order.payment_method.toLowerCase();
 
-            const formattedDate = new Date(order.created_at).toLocaleDateString(
-              "en-IN",
-              {
-                day: "numeric",
-                month: "short",
-                year: "numeric",
-              },
-            );
+            const isOnlineUnpaid =
+              normalizedMethod !== "cod" &&
+              normalizedStatus === "pending" &&
+              (normalizedPayStatus === "pending" ||
+                normalizedPayStatus === "failed");
+
+            const canCancel =
+              normalizedStatus === "pending" ||
+              normalizedStatus === "confirmed";
+
+            const minutesLeft = isOnlineUnpaid
+              ? getMinutesLeft(order.created_at)
+              : 0;
+
+            const isThisBusy = activeOrderId === order.id;
 
             return (
-              <Card
-                key={order.id}
-                className="overflow-hidden transition-shadow hover:shadow-md"
-              >
-                <CardContent className="p-0">
-                  {/* Top Bar */}
-                  <div className="flex flex-wrap items-center justify-between gap-3 bg-muted/40 px-4 py-3 text-xs sm:px-6">
-                    <div className="flex flex-wrap items-center gap-x-6 gap-y-1">
-                      <div>
-                        <span className="text-muted-foreground">
-                          ORDER ID:{" "}
-                        </span>
-                        <span className="font-mono font-bold">
-                          {order.order_number ??
-                            order.id.slice(0, 8).toUpperCase()}
-                        </span>
-                      </div>
-                      <div>
-                        <span className="text-muted-foreground">
-                          PLACED ON:{" "}
-                        </span>
-                        <span className="font-medium">{formattedDate}</span>
-                      </div>
-                      <div>
-                        <span className="text-muted-foreground">PAYMENT: </span>
-                        <span className="font-semibold uppercase">
-                          {order.payment_method}
-                        </span>
-                        <span
-                          className={cn(
-                            "ml-1.5 rounded px-1.5 py-0.5 text-[10px] font-bold uppercase",
-                            order.payment_status.toLowerCase() === "paid"
-                              ? "bg-emerald-500/15 text-emerald-600"
-                              : "bg-amber-500/15 text-amber-600",
-                          )}
-                        >
-                          {order.payment_status}
-                        </span>
-                      </div>
+              <Card key={order.id} className="overflow-hidden">
+                <CardHeader className="flex flex-col gap-3 border-b bg-muted/30 px-5 py-4 sm:flex-row sm:items-center sm:justify-between">
+                  <div className="space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Link
+                        href={`/orders/${order.id}`}
+                        className="font-mono text-sm font-bold hover:text-primary hover:underline"
+                      >
+                        #
+                        {order.order_number ??
+                          order.id.slice(0, 8).toUpperCase()}
+                      </Link>
+                      <span className="rounded-md border bg-background px-2 py-0.5 text-xs font-semibold capitalize">
+                        {order.status}
+                      </span>
+                      <PaymentBadge order={order} />
                     </div>
-
-                    <div className="flex items-center gap-2">
-                      {getOrderStatusBadge(order.status)}
-                    </div>
+                    <p className="text-xs text-muted-foreground">
+                      Placed on{" "}
+                      {new Date(order.created_at).toLocaleString("en-IN", {
+                        dateStyle: "medium",
+                        timeStyle: "short",
+                      })}
+                    </p>
                   </div>
 
-                  <Separator />
+                  <div className="text-left sm:text-right">
+                    <p className="text-xs text-muted-foreground">
+                      Total Amount
+                    </p>
+                    <p className="text-lg font-bold">
+                      ₹{Number(order.total_amount).toLocaleString("en-IN")}
+                    </p>
+                  </div>
+                </CardHeader>
 
-                  {/* Middle: Product Thumbnails + Total + Actions */}
-                  <div className="flex flex-col justify-between gap-4 p-4 sm:flex-row sm:items-center sm:px-6">
-                    {/* Items Preview */}
-                    <div className="flex items-center gap-3 overflow-hidden">
-                      {items.length > 0 ? (
-                        <>
-                          <div className="flex -space-x-2 overflow-hidden">
-                            {items.slice(0, 3).map((item) => (
-                              <Image
-                                key={item.id}
-                                src={
-                                  item.image ??
-                                  "https://placehold.co/100x100/f4f4f5/71717a?text=Item"
-                                }
-                                alt={item.product_name}
-                                width={56}
-                                height={56}
-                                unoptimized
-                                className="h-14 w-14 rounded-lg border-2 border-background bg-muted object-cover"
-                              />
-                            ))}
-                          </div>
-                          <div className="min-w-0">
-                            <p className="truncate text-sm font-semibold">
-                              {items[0].product_name}
-                              {items.length > 1 &&
-                                ` + ${items.length - 1} more item${items.length - 1 > 1 ? "s" : ""}`}
-                            </p>
-                            <p className="text-xs text-muted-foreground">
-                              Total Qty:{" "}
-                              {items.reduce((sum, i) => sum + i.quantity, 0)}
-                            </p>
-                          </div>
-                        </>
-                      ) : (
-                        <div className="flex items-center gap-2.5 text-sm text-muted-foreground">
-                          <Package className="h-5 w-5" />
-                          <span>View order items &amp; delivery details</span>
+                <CardContent className="space-y-4 p-5">
+                  {isOnlineUnpaid && (
+                    <div className="flex flex-col justify-between gap-3 rounded-lg border border-amber-200 bg-amber-50/80 p-3.5 text-amber-950 sm:flex-row sm:items-center">
+                      <div className="flex items-start gap-2.5 text-xs">
+                        <Clock className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
+                        <div>
+                          <p className="font-semibold">
+                            {minutesLeft > 0
+                              ? `Complete payment within ${minutesLeft} min to keep your items reserved`
+                              : "Reservation window closing soon — auto-cancelling unpaid order"}
+                          </p>
+                          <p className="mt-0.5 text-amber-800/90">
+                            Already paid? Status updates automatically within a
+                            few seconds.
+                          </p>
                         </div>
-                      )}
-                    </div>
-
-                    {/* Right: Amount & Buttons */}
-                    <div className="flex flex-wrap items-center justify-between gap-3 sm:justify-end">
-                      <div className="text-left sm:text-right">
-                        <p className="text-xs text-muted-foreground">
-                          Total Amount
-                        </p>
-                        <p className="text-base font-bold">
-                          ₹{Number(order.total_amount).toLocaleString("en-IN")}
-                        </p>
                       </div>
 
-                      <div className="flex items-center gap-2">
-                        {isOnlineUnpaid && (
-                          <Button
-                            size="sm"
-                            className="gap-1.5"
-                            disabled={payingOrderId === order.id}
-                            onClick={() => handleRetryPayment(order)}
-                          >
-                            <CreditCard className="h-3.5 w-3.5" />
-                            {payingOrderId === order.id
-                              ? "Opening..."
-                              : "Pay Now"}
-                          </Button>
+                      <Button
+                        size="sm"
+                        className="shrink-0 gap-1.5"
+                        disabled={isPaying && isThisBusy}
+                        onClick={() => handleRetryPay(order)}
+                      >
+                        {isPaying && isThisBusy ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <CreditCard className="h-3.5 w-3.5" />
                         )}
-
-                        <Button variant="outline" size="sm">
-                          <Link
-                            href={`/orders/${order.id}`}
-                            className="gap-1 font-medium"
-                          >
-                            View Details
-                            <ChevronRight className="h-4 w-4" />
-                          </Link>
-                        </Button>
-                      </div>
+                        {normalizedPayStatus === "failed"
+                          ? "Retry Payment"
+                          : "Pay Now"}
+                      </Button>
                     </div>
+                  )}
+
+                  {order.items && order.items.length > 0 && (
+                    <div className="divide-y rounded-lg border">
+                      {order.items.map((item) => {
+                        const unitPrice = Number(
+                          item.unit_price ?? item.price ?? 0,
+                        );
+                        const lineTotal = Number(
+                          item.total_price ?? unitPrice * item.quantity,
+                        );
+                        const imgSrc = item.product_image ?? item.image;
+
+                        return (
+                          <div
+                            key={item.id}
+                            className="flex items-center justify-between gap-3 p-3 text-sm"
+                          >
+                            <div className="flex items-center gap-3">
+                              {imgSrc ? (
+                                <img
+                                  src={imgSrc}
+                                  alt={item.product_name}
+                                  className="h-11 w-11 rounded-md border object-cover"
+                                />
+                              ) : (
+                                <div className="flex h-11 w-11 items-center justify-center rounded-md border bg-muted">
+                                  <Package className="h-4 w-4 text-muted-foreground" />
+                                </div>
+                              )}
+                              <div>
+                                <p className="font-medium">
+                                  {item.product_name}
+                                </p>
+                                <p className="text-xs text-muted-foreground">
+                                  Qty: {item.quantity} × ₹
+                                  {unitPrice.toLocaleString("en-IN")}
+                                </p>
+                              </div>
+                            </div>
+                            <span className="font-semibold">
+                              ₹{lineTotal.toLocaleString("en-IN")}
+                            </span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  {/* ফুটার অ্যাকশন বাটন */}
+                  <div className="flex items-center justify-end gap-2 pt-1">
+                    <Link href={`/orders/${order.id}`}>
+                      <Button variant="ghost" size="sm" className="gap-1.5">
+                        <ExternalLink className="h-3.5 w-3.5" />
+                        View Details
+                      </Button>
+                    </Link>
+
+                    {canCancel && (
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        className="gap-1.5 text-destructive hover:bg-destructive/10 hover:text-destructive"
+                        disabled={isCancelling && isThisBusy}
+                        onClick={() => handleCancel(order.id)}
+                      >
+                        {isCancelling && isThisBusy ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <XCircle className="h-3.5 w-3.5" />
+                        )}
+                        Cancel Order
+                      </Button>
+                    )}
                   </div>
                 </CardContent>
               </Card>

@@ -1,9 +1,55 @@
-import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import {
+  useQuery,
+  useInfiniteQuery,
+  useMutation,
+  useQueryClient,
+} from "@tanstack/react-query";
 import { toast } from "sonner";
 import api, { ApiError } from "@/lib/api";
 import { Category, Product } from "@/types/product.types";
 
+export interface CursorPaginationMeta {
+  limit: number;
+  next_cursor?: string;
+  has_more: boolean;
+}
 
+export interface ProductsPageResponse {
+  products: Product[];
+  pagination: CursorPaginationMeta;
+}
+
+export type ProductSortOption =
+  | "newest"
+  | "popularity"
+  | "price_asc"
+  | "price_desc";
+
+export interface InfiniteProductsParams {
+  categoryId?: string;
+  brand?: string;
+  search?: string;
+  minPrice?: number;
+  maxPrice?: number;
+  inStock?: boolean;
+  sortBy?: ProductSortOption;
+  limit?: number;
+}
+export interface BrandFacet {
+  name: string;
+  count: number;
+}
+
+export interface InfiniteProductsParams {
+  categoryId?: string;
+  brands?: string[];
+  search?: string;
+  minPrice?: number;
+  maxPrice?: number;
+  inStock?: boolean;
+  sortBy?: ProductSortOption;
+  limit?: number;
+}
 export function useCategories() {
   return useQuery({
     queryKey: ["categories"],
@@ -15,53 +61,13 @@ export function useCategories() {
   });
 }
 
-
 const fetchProducts = async (): Promise<Product[]> => {
-  const { data } = await api.get("/products");
-  const raw = data?.data?.products ?? data?.data ?? [];
-  return (Array.isArray(raw) ? raw : []) as Product[];
+  const res = await fetchProductsPage({ limit: 50 });
+  return res.products;
 };
 
 export function useStorefrontProducts() {
   return useQuery({ queryKey: ["products"], queryFn: fetchProducts });
-}
-
-export interface UseProductsParams {
-  categoryId?: string;
-  search?: string;
-}
-
-export function useProducts({ categoryId, search }: UseProductsParams = {}) {
-  const { data: categories = [] } = useCategories();
-
-  return useQuery({
-    queryKey: ["products"],
-    queryFn: fetchProducts,
-    select: (allProducts) => {
-      const allowedCategoryIds = getCategoryAndDescendantIds(
-        categories,
-        categoryId ?? null,
-      );
-      const q = (search ?? "").trim().toLowerCase();
-
-      return allProducts.filter((product) => {
-        if (
-          allowedCategoryIds &&
-          !allowedCategoryIds.has(product.category_id)
-        ) {
-          return false;
-        }
-        if (q) {
-          const hit =
-            product.name.toLowerCase().includes(q) ||
-            (product.description ?? "").toLowerCase().includes(q) ||
-            (product.sku ?? "").toLowerCase().includes(q);
-          if (!hit) return false;
-        }
-        return true;
-      });
-    },
-  });
 }
 
 export function useProductBySlug(slug: string) {
@@ -152,27 +158,6 @@ export function useChangeCartQty() {
   });
 }
 
-export function getCategoryAndDescendantIds(
-  categories: Category[],
-  selectedCategoryId: string | null,
-): Set<string> | null {
-  if (!selectedCategoryId) return null;
-
-  const ids = new Set<string>([selectedCategoryId]);
-  let added = true;
-
-  while (added) {
-    added = false;
-    for (const cat of categories) {
-      if (cat.parent_id && ids.has(cat.parent_id) && !ids.has(cat.id)) {
-        ids.add(cat.id);
-        added = true;
-      }
-    }
-  }
-  return ids;
-}
-
 export function getCategoryTrail(
   categories: Category[],
   selectedCategoryId: string | null,
@@ -192,4 +177,86 @@ export function getCategoryTrail(
     current = current.parent_id ? map.get(current.parent_id) : undefined;
   }
   return trail;
+}
+
+export function useBrands(categoryId?: string) {
+  return useQuery({
+    queryKey: ["brands", categoryId || "all"],
+    queryFn: async () => {
+      const { data } = await api.get("/products/brands", {
+        params: {
+          category_id: categoryId || undefined,
+        },
+      });
+      const raw = data?.data?.brands ?? [];
+      return (Array.isArray(raw) ? raw : []) as BrandFacet[];
+    },
+  });
+}
+
+const fetchProductsPage = async (
+  params: InfiniteProductsParams & { cursor?: string },
+): Promise<ProductsPageResponse> => {
+  const brandParam =
+    params.brands && params.brands.length > 0
+      ? params.brands.join(",")
+      : undefined;
+
+  const { data } = await api.get("/products", {
+    params: {
+      cursor: params.cursor || undefined,
+      limit: params.limit ?? 12,
+      category_id: params.categoryId || undefined,
+      brand: brandParam,
+      search: params.search?.trim() || undefined,
+      min_price:
+        params.minPrice && params.minPrice > 0 ? params.minPrice : undefined,
+      max_price:
+        params.maxPrice && params.maxPrice > 0 ? params.maxPrice : undefined,
+      in_stock: params.inStock ? true : undefined,
+      sort_by: params.sortBy || undefined,
+    },
+  });
+
+  const payload = data?.data ?? {};
+  const products = Array.isArray(payload.products) ? payload.products : [];
+  const pagination: CursorPaginationMeta = {
+    limit: payload.pagination?.limit ?? params.limit ?? 12,
+    next_cursor: payload.pagination?.next_cursor || undefined,
+    has_more: Boolean(payload.pagination?.has_more),
+  };
+
+  return { products, pagination };
+};
+
+export function useInfiniteProducts(params: InfiniteProductsParams = {}) {
+  const normalizedBrands = [...(params.brands ?? [])].sort();
+
+  return useInfiniteQuery({
+    queryKey: [
+      "products",
+      "infinite",
+      {
+        categoryId: params.categoryId || "",
+        brands: normalizedBrands.join(","),
+        search: params.search?.trim() || "",
+        minPrice: params.minPrice || 0,
+        maxPrice: params.maxPrice || 0,
+        inStock: Boolean(params.inStock),
+        sortBy: params.sortBy || "newest",
+        limit: params.limit ?? 12,
+      },
+    ],
+    initialPageParam: undefined as string | undefined,
+    queryFn: ({ pageParam }) =>
+      fetchProductsPage({
+        ...params,
+        brands: normalizedBrands,
+        cursor: pageParam,
+      }),
+    getNextPageParam: (lastPage) =>
+      lastPage.pagination.has_more
+        ? lastPage.pagination.next_cursor
+        : undefined,
+  });
 }

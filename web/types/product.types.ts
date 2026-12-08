@@ -11,14 +11,17 @@ export interface Product {
   slug: string;
   sku?: string;
   category_id: string;
+  category_name?: string;
   seller_id?: string;
   price: number;
   discount_price?: number | null;
   stock: number;
   description: string;
   images?: string[];
-  attributes?: Record<string, string>;
+  attributes?: Record<string, string | number | boolean>;
+  is_active?: boolean;
   created_at?: string;
+  updated_at?: string;
 }
 
 export interface Category {
@@ -31,4 +34,5 @@ export interface Category {
   image_url?: string;
   is_active?: boolean;
   created_at?: string;
+  updated_at?: string;
 }

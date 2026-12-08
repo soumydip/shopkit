@@ -104,7 +104,6 @@ func (ctrl *PaymentController) VerifyPayment(c *gin.Context) {
 
 	global.SendSuccess(c, http.StatusOK, "Payment verified and order confirmed", res)
 }
-
 func (ctrl *PaymentController) Webhook(c *gin.Context) {
 	signature := c.GetHeader("X-Razorpay-Signature")
 	if signature == "" {
@@ -112,13 +111,14 @@ func (ctrl *PaymentController) Webhook(c *gin.Context) {
 		return
 	}
 
-	rawBody, err := io.ReadAll(c.Request.Body)
+	rawBody, err := io.ReadAll(io.LimitReader(c.Request.Body, 1<<20))
 	if err != nil {
 		global.SendError(c, http.StatusBadRequest, "Failed to read webhook body")
 		return
 	}
 
-	if err := ctrl.service.HandleWebhook(c.Request.Context(), rawBody, signature); err != nil {
+	eventID := c.GetHeader("X-Razorpay-Event-Id")
+	if err := ctrl.service.HandleWebhook(c.Request.Context(), rawBody, signature, eventID); err != nil {
 		handlePaymentError(c, err)
 		return
 	}

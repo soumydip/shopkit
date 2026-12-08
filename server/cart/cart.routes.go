@@ -1,13 +1,12 @@
-package routes
+package cart
 
 import (
-	"Shopkit/cart"
 	"Shopkit/global"
 
 	"github.com/gin-gonic/gin"
 )
 
-func RegisterCartRoutes(v1 *gin.RouterGroup, authProvider global.AuthProvider, cartCtrl *cart.CartController) {
+func RegisterCartRoutes(v1 *gin.RouterGroup, authProvider global.AuthProvider, cartCtrl *CartController) {
 	cartGroup := v1.Group("/cart")
 	cartGroup.Use(global.AuthMiddleware(authProvider))
 	{

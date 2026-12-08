@@ -8,6 +8,8 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import { RegisterForm } from "@/components/auth/register";
+import { Suspense } from "react";
+import LoginWithGoogle from "@/components/auth/LoginWithGoogle";
 export default function RegisterPage() {
   return (
     <Card className="w-full max-w-sm">
@@ -23,6 +25,10 @@ export default function RegisterPage() {
           Login
         </Link>
       </CardFooter>
+      {/* Add a Google login button here */}
+      <Suspense fallback={<div className="mt-4 text-center">Loading...</div>}>
+        <LoginWithGoogle className="mt-2" />
+      </Suspense>
     </Card>
   );
 }

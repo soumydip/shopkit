@@ -1,8 +1,7 @@
-package routes
+package product
 
 import (
 	"Shopkit/global"
-	"Shopkit/product"
 
 	"github.com/gin-gonic/gin"
 )
@@ -10,12 +9,13 @@ import (
 func RegisterProductRoutes(
 	v1 *gin.RouterGroup,
 	authProvider global.AuthProvider,
-	prodCtrl *product.ProductController,
-	uploadCtrl *product.UploadController,
+	prodCtrl *ProductController,
+	uploadCtrl *UploadController,
 ) {
 	v1.GET("/categories", prodCtrl.ListCategories)
 	v1.GET("/products", prodCtrl.ListProducts)
 	v1.GET("/products/:id", prodCtrl.GetProductDetails)
+	v1.GET("/products/brands", prodCtrl.ListBrands)
 
 	adminGroup := v1.Group("/admin")
 	adminGroup.Use(global.AuthMiddleware(authProvider), global.RequireRole("admin"))

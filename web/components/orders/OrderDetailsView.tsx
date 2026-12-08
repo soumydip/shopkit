@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import Link from "next/link";
+import { useQueryClient } from "@tanstack/react-query";
 import {
   ArrowLeft,
   MapPin,
@@ -30,6 +31,8 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Separator } from "@/components/ui/separator";
 import { Skeleton } from "@/components/ui/skeleton";
 
+const MAX_ONLINE_PAYMENT_INR = 500000; // ₹5,00,000 Razorpay limit
+
 const TRACKING_STEPS = [
   { key: "pending", label: "Order Placed", icon: Clock },
   { key: "confirmed", label: "Confirmed", icon: CheckCircle2 },
@@ -38,7 +41,7 @@ const TRACKING_STEPS = [
 ];
 
 function OrderStatusBadge({ status }: { status: string }) {
-  const normalized = status.toLowerCase();
+  const normalized = status.trim().toLowerCase();
   switch (normalized) {
     case "confirmed":
     case "processing":
@@ -80,8 +83,9 @@ function OrderStatusBadge({ status }: { status: string }) {
 }
 
 export function OrderDetailsView({ orderId }: { orderId: string }) {
+  const queryClient = useQueryClient();
   const { data: user } = useMe();
-  const { data: order, isLoading } = useOrderDetails(orderId);
+  const { data: order, isLoading, refetch } = useOrderDetails(orderId);
   const { mutate: cancelOrder, isPending: isCancelling } = useCancelOrder();
   const { mutateAsync: createPaymentOrder, isPending: isPaying } =
     useCreatePaymentOrder();
@@ -89,6 +93,7 @@ export function OrderDetailsView({ orderId }: { orderId: string }) {
 
   const [confirmCancel, setConfirmCancel] = useState(false);
   const [cancelReason, setCancelReason] = useState("Changed my mind");
+  const [isLocallyCancelled, setIsLocallyCancelled] = useState(false);
 
   if (isLoading) {
     return (
@@ -117,13 +122,20 @@ export function OrderDetailsView({ orderId }: { orderId: string }) {
     );
   }
 
-  const normalizedStatus = order.status.toLowerCase();
+  const effectiveStatus = isLocallyCancelled ? "cancelled" : order.status;
+  const normalizedStatus = effectiveStatus.trim().toLowerCase();
   const isCancelled = normalizedStatus === "cancelled";
-  const canCancel = ["pending", "confirmed"].includes(normalizedStatus);
+
+  // Only pending or confirmed orders can be cancelled; hidden once shipped, delivered, or cancelled
+  const canCancel =
+    !isLocallyCancelled &&
+    (normalizedStatus === "pending" || normalizedStatus === "confirmed");
+
+  const exceedsOnlineLimit = Number(order.total_amount) > MAX_ONLINE_PAYMENT_INR;
   const isOnlineUnpaid =
-    order.payment_method.toLowerCase() !== "cod" &&
-    order.payment_status.toLowerCase() !== "paid" &&
-    !isCancelled;
+    !isCancelled &&
+    order.payment_method.trim().toLowerCase() !== "cod" &&
+    order.payment_status.trim().toLowerCase() !== "paid";
 
   const activeStepIndex = TRACKING_STEPS.findIndex(
     (s) =>
@@ -131,16 +143,42 @@ export function OrderDetailsView({ orderId }: { orderId: string }) {
       (normalizedStatus === "processing" ? "confirmed" : normalizedStatus),
   );
 
+  const handleConfirmCancel = () => {
+    cancelOrder(
+      {
+        orderId: order.id,
+        reason: cancelReason.trim() || "Cancelled by customer",
+      },
+      {
+        onSuccess: () => {
+          setIsLocallyCancelled(true);
+          setConfirmCancel(false);
+          void queryClient.invalidateQueries({ queryKey: ["orders"] });
+          void queryClient.invalidateQueries({ queryKey: ["my-orders"] });
+          void queryClient.invalidateQueries({
+            queryKey: ["order", order.id],
+          });
+          void queryClient.invalidateQueries({ queryKey: ["products"] });
+          void refetch();
+        },
+      },
+    );
+  };
+
   const handlePayNow = async () => {
+    if (exceedsOnlineLimit) return;
     try {
       const payRes = await createPaymentOrder(order.id);
+      const payData = (payRes?.data ?? payRes) as unknown as Record<string, unknown>;
 
-      const razorpayOrderId = payRes.order_id;
+      const razorpayOrderId = String(
+        payData?.razorpay_order_id ?? payData?.order_id ?? "",
+      );
       const amountInPaise = Number(
-        payRes?.amount_in_paise ?? Math.round(order.total_amount * 100),
+        payData?.amount_in_paise ?? Math.round(order.total_amount * 100),
       );
       const keyId = String(
-        payRes?.razorpay_key_id ??
+        payData?.razorpay_key_id ??
           process.env.NEXT_PUBLIC_RAZORPAY_KEY_ID ??
           "",
       );
@@ -165,7 +203,7 @@ export function OrderDetailsView({ orderId }: { orderId: string }) {
       const rzp = new RazorpayConstructor({
         key: keyId,
         amount: amountInPaise,
-        currency: String(payRes?.currency ?? "INR"),
+        currency: String(payData?.currency ?? "INR"),
         name: "Shopkit",
         description: `Order #${order.order_number ?? order.id.slice(0, 8).toUpperCase()}`,
         order_id: razorpayOrderId,
@@ -187,6 +225,9 @@ export function OrderDetailsView({ orderId }: { orderId: string }) {
             razorpay_signature: paymentResponse.razorpay_signature,
           });
           toast.success("Payment verified! Order is now confirmed.");
+          void queryClient.invalidateQueries({ queryKey: ["orders"] });
+          void queryClient.invalidateQueries({ queryKey: ["my-orders"] });
+          void refetch();
         },
       });
 
@@ -213,7 +254,7 @@ export function OrderDetailsView({ orderId }: { orderId: string }) {
             <h1 className="text-2xl font-bold tracking-tight">
               Order #{order.order_number ?? order.id.slice(0, 8).toUpperCase()}
             </h1>
-            <OrderStatusBadge status={order.status} />
+            <OrderStatusBadge status={effectiveStatus} />
           </div>
           <p className="mt-1 text-xs text-muted-foreground">
             Placed on{" "}
@@ -227,15 +268,27 @@ export function OrderDetailsView({ orderId }: { orderId: string }) {
         {/* Top Action Buttons */}
         <div className="flex flex-wrap items-center gap-2">
           {isOnlineUnpaid && (
-            <Button
-              size="sm"
-              className="gap-1.5"
-              disabled={isPaying}
-              onClick={handlePayNow}
+            <div
+              title={
+                exceedsOnlineLimit
+                  ? "Only ₹5,00,000 (5L) limit allowed for online payment"
+                  : undefined
+              }
             >
-              <CreditCard className="h-4 w-4" />
-              {isPaying ? "Opening..." : "Complete Payment"}
-            </Button>
+              <Button
+                size="sm"
+                className="gap-1.5"
+                disabled={exceedsOnlineLimit || isPaying}
+                onClick={handlePayNow}
+              >
+                <CreditCard className="h-4 w-4" />
+                {exceedsOnlineLimit
+                  ? "5L Online Limit Exceeded"
+                  : isPaying
+                    ? "Opening..."
+                    : "Complete Payment"}
+              </Button>
+            </div>
           )}
 
           {canCancel && !confirmCancel && (
@@ -253,7 +306,7 @@ export function OrderDetailsView({ orderId }: { orderId: string }) {
       </div>
 
       {/* Inline Cancel Confirmation Banner */}
-      {confirmCancel && (
+      {canCancel && confirmCancel && (
         <Card className="border-destructive/50 bg-destructive/5">
           <CardContent className="space-y-3 p-4">
             <div className="flex items-start gap-3">
@@ -289,15 +342,7 @@ export function OrderDetailsView({ orderId }: { orderId: string }) {
                   variant="destructive"
                   size="sm"
                   disabled={isCancelling}
-                  onClick={() =>
-                    cancelOrder(
-                      {
-                        orderId: order.id,
-                        reason: cancelReason.trim() || "Cancelled by customer",
-                      },
-                      { onSuccess: () => setConfirmCancel(false) },
-                    )
-                  }
+                  onClick={handleConfirmCancel}
                 >
                   {isCancelling ? "Cancelling..." : "Yes, Cancel Order"}
                 </Button>

@@ -1,9 +1,10 @@
-const authKeys = { me: ["auth", "me"] as const };
 import api, { ApiResponse, type ApiError } from "@/lib/api";
 import { useAuthStore } from "@/store/auth.store";
 import { LoginInput, RegisterInput, User } from "@/types/auth.types";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
+
+const authKeys = { me: ["auth", "me"] as const };
 
 export function useMe() {
   return useQuery<User | null, ApiError>({
@@ -75,6 +76,136 @@ export function useVerifyOtp() {
     },
     onSuccess: () => {
       toast.success("OTP verified successfully");
+    },
+  });
+}
+
+export function useSendEmailChangeOtp() {
+  return useMutation<unknown, ApiError, { email: string }>({
+    mutationFn: (body) => api.post("/otp/send-email-change", body),
+    onError: (err) => {
+      toast.error(err.message || "Failed to send verification OTP");
+    },
+    onSuccess: () => {
+      toast.success("OTP sent to your new email address");
+    },
+  });
+}
+
+export function useVerifyEmailChangeOtp() {
+  return useMutation<unknown, ApiError, { email: string; otp: string }>({
+    mutationFn: (body) => api.post("/otp/verify-email-change", body),
+    onError: (err) => {
+      toast.error(err.message || "Invalid or expired OTP");
+    },
+    onSuccess: () => {
+      toast.success("New email verified! Updating your account...");
+    },
+  });
+}
+
+export function useChangeEmail() {
+  const qc = useQueryClient();
+  return useMutation<unknown, ApiError, { email: string,new_email:string }>({
+    mutationFn: (body) => api.put("/auth/change-email", body),
+    onSuccess: (_, variables) => {
+      const currentUser = useAuthStore.getState().user;
+      if (currentUser) {
+        useAuthStore.getState().setUser({
+          ...currentUser,
+          email: variables.new_email,
+          is_email_verified: true,
+          updated_at: new Date().toISOString(),
+        });
+      }
+      qc.invalidateQueries({ queryKey: authKeys.me });
+      toast.success("Email address updated successfully");
+    },
+    onError: (err) => {
+      toast.error(err.message || "Failed to update email address");
+    },
+  });
+}
+
+export function useUpdateAvatar() {
+  const qc = useQueryClient();
+  return useMutation<string, ApiError, File>({
+    mutationFn: async (file) => {
+      const formData = new FormData();
+      formData.append("avatar", file);
+
+      const res = await api.patch<ApiResponse<{ avatarUrl: string }>>(
+        "/auth/update-avatar",
+        formData,
+        {
+          headers: { "Content-Type": "multipart/form-data" },
+        },
+      );
+      return res.data.data.avatarUrl;
+    },
+    onSuccess: (newAvatarUrl) => {
+      const currentUser = useAuthStore.getState().user;
+      if (currentUser && newAvatarUrl) {
+        useAuthStore.getState().setUser({
+          ...currentUser,
+          profile_picture: newAvatarUrl,
+        });
+      }
+      qc.invalidateQueries({ queryKey: authKeys.me });
+      toast.success("Profile picture updated!");
+    },
+    onError: (err) => {
+      toast.error(err.message || "Failed to upload profile picture");
+    },
+  });
+}
+
+export function useUpdateProfile() {
+  const qc = useQueryClient();
+  return useMutation<
+    Partial<User> | undefined,
+    ApiError,
+    { name: string; phone: string | null }
+  >({
+    mutationFn: async (body) => {
+      const res = await api.patch<ApiResponse<Partial<User>>>(
+        "/auth/update-profile",
+        body,
+      );
+      return res.data?.data;
+    },
+    onSuccess: (updatedUser, variables) => {
+      const currentUser = useAuthStore.getState().user;
+      if (currentUser) {
+        useAuthStore.getState().setUser({
+          ...currentUser,
+          name: updatedUser?.name ?? variables.name,
+          phone: updatedUser?.phone ?? variables.phone,
+          updated_at: updatedUser?.updated_at ?? new Date().toISOString(),
+        });
+      }
+      qc.invalidateQueries({ queryKey: authKeys.me });
+      toast.success("Profile updated successfully");
+    },
+    onError: (err) => {
+      toast.error(err.message || "Failed to update profile details");
+    },
+  });
+}
+
+
+export function useChangePassword() {
+  return useMutation<
+    unknown,
+    ApiError,
+    { current_password: string; new_password: string }
+  >({
+    mutationFn: (body) => api.put("/auth/change-password", body),
+    onSuccess: () => {
+      toast.success("Password updated successfully");
+    },
+    onError: (err) => {
+      toast.error(err.message || "Failed to update password");
     },
   });
 }

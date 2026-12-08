@@ -11,16 +11,25 @@ import (
 	"uuid"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/redis/go-redis/v9"
 	"golang.org/x/crypto/bcrypt"
 )
 
+const (
+	BlockedKeyPref      = "user:blocked:"
+	ProfileCacheKeyPref = "user_profile:"
+)
+
 var (
 	ErrInvalidCredentials = errors.New("Email or password is incorrect")
+	ErrAccountBlocked     = errors.New("Your account has been blocked")
 	ErrAccountDisabled    = errors.New("Your account has been temporarily disabled")
 	ErrEmailExists        = errors.New("Email address already in use")
 	ErrPhoneExists        = errors.New("Phone number already in use")
+	ErrEmailNotFound      = errors.New("Email not found")
+	ErrUserNotFound       = errors.New("User not found")
 )
 
 type AuthService struct {
@@ -37,6 +46,44 @@ func NewAuthService(db *pgxpool.Pool, rdb *redis.Client, jwtSecret string) *Auth
 	}
 }
 
+const UserStatusKeyPref = "user:status:"
+
+func (s *AuthService) IsUserBlocked(ctx context.Context, userID uuid.UUID) (bool, error) {
+	key := UserStatusKeyPref + userID.String()
+
+	if v, err := s.rdb.Get(ctx, key).Result(); err == nil {
+		return v == "blocked", nil
+	}
+
+	var blocked bool
+	var lockUntil *time.Time
+	err := s.db.QueryRow(ctx,
+		`SELECT is_blocked, lock_until FROM users WHERE id = $1::uuid AND deleted_at IS NULL`,
+		userID.String()).Scan(&blocked, &lockUntil)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return true, nil
+		}
+		return false, err
+	}
+
+	isBlocked := blocked
+	ttl := 5 * time.Minute
+	if lockUntil != nil && lockUntil.After(time.Now()) {
+		isBlocked = true
+		if d := time.Until(*lockUntil); d < ttl {
+			ttl = d
+		}
+	}
+
+	val := "ok"
+	if isBlocked {
+		val = "blocked"
+	}
+	_ = s.rdb.Set(ctx, key, val, ttl).Err()
+	return isBlocked, nil
+}
+
 // Email is new or not
 func (s *AuthService) IsNewEmail(ctx context.Context, email string) (bool, error) {
 	query := `SELECT EXISTS(SELECT 1 FROM users WHERE email = $1 AND deleted_at IS NULL)`
@@ -48,10 +95,17 @@ func (s *AuthService) IsNewEmail(ctx context.Context, email string) (bool, error
 	return !exists, nil
 }
 
-func (s *AuthService) IsNewPhone(ctx context.Context, phone string) (bool, error) {
-	query := `SELECT EXISTS(SELECT 1 FROM users WHERE phone = $1 AND deleted_at IS NULL)`
+func (s *AuthService) IsNewPhone(ctx context.Context, phone string, excludeUserID uuid.UUID) (bool, error) {
+	query := `
+		SELECT EXISTS(
+			SELECT 1 FROM users 
+			WHERE phone = $1 
+			  AND id != $2::uuid 
+			  AND deleted_at IS NULL
+		)
+	`
 	var exists bool
-	err := s.db.QueryRow(ctx, query, phone).Scan(&exists)
+	err := s.db.QueryRow(ctx, query, phone, excludeUserID.String()).Scan(&exists)
 	if err != nil {
 		return false, err
 	}
@@ -60,30 +114,34 @@ func (s *AuthService) IsNewPhone(ctx context.Context, phone string) (bool, error
 
 // Check if the email is verified
 func (s *AuthService) IsEmailVerified(ctx context.Context, email string) (bool, error) {
+	email = strings.ToLower(strings.TrimSpace(email))
 	emailCacheKey := "email_verify:" + email
-	// Check Redis cache first
-	cachedData, err := s.rdb.Get(ctx, emailCacheKey).Result()
-	if err == nil {
-		var isVerified bool
-		if jsonErr := json.Unmarshal([]byte(cachedData), &isVerified); jsonErr == nil {
-			return isVerified, nil
+	if s.rdb != nil {
+		cachedData, err := s.rdb.Get(ctx, emailCacheKey).Result()
+		if err == nil {
+			var isVerified bool
+			if jsonErr := json.Unmarshal([]byte(cachedData), &isVerified); jsonErr == nil && isVerified {
+				return true, nil
+			}
 		}
 	}
-	// If not in cache, fetch from database
+
 	var isVerified bool
-	query := `SELECT is_email_verified FROM users WHERE email = $1 AND deleted_at IS NULL`
-	err = s.db.QueryRow(ctx, query, email).Scan(&isVerified)
+	query := `SELECT COALESCE(is_email_verified, FALSE) FROM users WHERE email = $1 AND deleted_at IS NULL`
+	err := s.db.QueryRow(ctx, query, email).Scan(&isVerified)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			return false, fmt.Errorf("user not found: %w", err)
+			return false, ErrEmailNotFound
 		}
 		return false, fmt.Errorf("failed to fetch user: %w", err)
 	}
-	// Cache the result in Redis
-	serializedData, marshalErr := json.Marshal(isVerified)
-	if marshalErr == nil {
-		s.rdb.Set(ctx, emailCacheKey, serializedData, 1*time.Hour)
+
+	if s.rdb != nil && isVerified {
+		if serializedData, marshalErr := json.Marshal(true); marshalErr == nil {
+			_ = s.rdb.Set(ctx, emailCacheKey, serializedData, 1*time.Hour).Err()
+		}
 	}
+
 	return isVerified, nil
 }
 
@@ -97,7 +155,7 @@ func (s *AuthService) RegisterUser(ctx context.Context, req RegisterReq) (*User,
 	}
 
 	if req.Phone != nil && *req.Phone != "" {
-		isNewPhone, err := s.IsNewPhone(ctx, *req.Phone)
+		isNewPhone, err := s.IsNewPhone(ctx, *req.Phone, uuid.Nil())
 		if err != nil {
 			return nil, fmt.Errorf("phone check failed: %w", err)
 		}
@@ -111,10 +169,8 @@ func (s *AuthService) RegisterUser(ctx context.Context, req RegisterReq) (*User,
 		return nil, fmt.Errorf("password hash failed: %w", err)
 	}
 
-	userID := uuid.NewV7().String()
-
 	user := &User{
-		ID:              uuid.MustParse(userID),
+		ID:              uuid.NewV7(),
 		Name:            req.Name,
 		Email:           req.Email,
 		Phone:           req.Phone,
@@ -139,12 +195,15 @@ func (s *AuthService) RegisterUser(ctx context.Context, req RegisterReq) (*User,
 	return user, nil
 }
 
+var ErrOAuthLoginRequired = errors.New("this account uses Google sign-in, please continue with Google")
+
 func (s *AuthService) LoginUser(ctx context.Context, req LoginReq, userAgent, ipStr string) (*User, string, string, error) {
 	email := strings.TrimSpace(strings.ToLower(req.Email))
 
 	var user User
+	var lockUntil *time.Time
 	query := `
-		SELECT id, full_name, email, phone, password_hash, role, is_active
+		SELECT id, full_name, email, COALESCE(phone, ''), COALESCE(password_hash, ''), role, is_active, is_blocked, lock_until
 		FROM users
 		WHERE email = $1 AND deleted_at IS NULL
 	`
@@ -156,6 +215,8 @@ func (s *AuthService) LoginUser(ctx context.Context, req LoginReq, userAgent, ip
 		&user.PasswordHash,
 		&user.Role,
 		&user.IsActive,
+		&user.IsBlocked,
+		&lockUntil,
 	)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -163,15 +224,23 @@ func (s *AuthService) LoginUser(ctx context.Context, req LoginReq, userAgent, ip
 		}
 		return nil, "", "", fmt.Errorf("failed to fetch user: %w", err)
 	}
-	if !user.IsActive {
+
+	if user.IsBlocked {
+		return nil, "", "", ErrAccountBlocked
+	}
+	if !user.IsActive || (lockUntil != nil && lockUntil.After(time.Now())) {
 		return nil, "", "", ErrAccountDisabled
+	}
+
+	if user.PasswordHash == "" {
+		return nil, "", "", ErrOAuthLoginRequired
 	}
 
 	if err := bcrypt.CompareHashAndPassword([]byte(user.PasswordHash), []byte(req.Password)); err != nil {
 		return nil, "", "", ErrInvalidCredentials
 	}
 
-	accessToken, refreshToken, err := s.createSession(ctx, user.ID, user.Role, userAgent, ipStr, "")
+	accessToken, refreshToken, err := s.createSession(ctx, user.ID, user.Role, userAgent, ipStr, req.DeviceID)
 	if err != nil {
 		return nil, "", "", fmt.Errorf("failed to create session: %w", err)
 	}
@@ -180,7 +249,7 @@ func (s *AuthService) LoginUser(ctx context.Context, req LoginReq, userAgent, ip
 }
 
 func (s *AuthService) GetOwnProfile(ctx context.Context, userID uuid.UUID) (*User, error) {
-	cacheKey := "user_profile:" + userID.String()
+	cacheKey := ProfileCacheKeyPref + userID.String()
 	// Check Redis cache first
 	cachedData, err := s.rdb.Get(ctx, cacheKey).Result()
 	if err == nil {
@@ -190,21 +259,21 @@ func (s *AuthService) GetOwnProfile(ctx context.Context, userID uuid.UUID) (*Use
 		}
 	}
 
-	// If not in cache, fetch from database
 	var user User
 	query := `
-		SELECT id, full_name, email, phone, password_hash, role, is_active, created_at, updated_at
+		SELECT id, full_name, email, phone, role,profile_picture, is_active, is_blocked, created_at, updated_at
 		FROM users
-		WHERE id = $1 AND deleted_at IS NULL
+		WHERE id = $1::uuid AND deleted_at IS NULL
 	`
-	err = s.db.QueryRow(ctx, query, userID).Scan(
+	err = s.db.QueryRow(ctx, query, userID.String()).Scan(
 		&user.ID,
 		&user.Name,
 		&user.Email,
 		&user.Phone,
-		&user.PasswordHash,
 		&user.Role,
+		&user.ProfilePicture,
 		&user.IsActive,
+		&user.IsBlocked,
 		&user.CreatedAt,
 		&user.UpdatedAt,
 	)
@@ -250,8 +319,207 @@ func (s *AuthService) RefreshSession(ctx context.Context, rawRefreshToken string
 		return "", nil, err
 	}
 	return newAccessToken, &global.SessionInfo{
-		UserID:    sessionData.UserID,
-		SessionID: sessionData.SessionID,
-		Role:      string(sessionData.Role),
+		UserID:          sessionData.UserID,
+		SessionID:       sessionData.SessionID,
+		Role:            string(sessionData.Role),
+		NewRefreshToken: sessionData.NewRefreshToken,
 	}, nil
+}
+
+func (s *AuthService) GetAllSessions(ctx context.Context, userID uuid.UUID) ([]Session, error) {
+	// Fetch all sessions for the user from the database
+	query := `
+		SELECT id, device_id, ip, user_agent, created_at, updated_at
+		FROM sessions
+		WHERE user_id = $1::uuid  
+	`
+	rows, err := s.db.Query(ctx, query, userID.String())
+	if err != nil {
+		return nil, fmt.Errorf("failed to fetch login devices: %w", err)
+	}
+	defer rows.Close()
+
+	var sessions []Session
+	for rows.Next() {
+		var session Session
+		err := rows.Scan(
+			&session.ID,
+			&session.DeviceID,
+			&session.IP,
+			&session.UserAgent,
+			&session.CreatedAt,
+			&session.UpdatedAt,
+		)
+		if err != nil {
+			return nil, fmt.Errorf("failed to scan session: %w", err)
+		}
+		sessions = append(sessions, session)
+	}
+
+	if err = rows.Err(); err != nil {
+		return nil, fmt.Errorf("error occurred while iterating over sessions: %w", err)
+	}
+
+	return sessions, nil
+}
+
+func (s *AuthService) DeleteParticularSession(ctx context.Context, sessionID uuid.UUID, userId uuid.UUID) error {
+	query := `
+		DELETE FROM sessions
+		WHERE id = $1::uuid AND user_id = $2::uuid
+	`
+	_, err := s.db.Exec(ctx, query, sessionID.String(), userId.String())
+	if err != nil {
+		return fmt.Errorf("failed to delete session: %w", err)
+	}
+	return nil
+}
+
+func (s *AuthService) DeleteAllOthersSessions(ctx context.Context, userId uuid.UUID, cuurentSessionID uuid.UUID) error {
+	query := `
+		DELETE FROM sessions
+		WHERE user_id = $1::uuid AND id != $2::uuid
+	`
+	_, err := s.db.Exec(ctx, query, userId.String(), cuurentSessionID.String())
+	if err != nil {
+		return fmt.Errorf("failed to delete other sessions: %w", err)
+	}
+	return nil
+}
+
+func (s *AuthService) UpdateUserProfile(ctx context.Context, userID uuid.UUID, req UpdateUserDetailsReq) (*User, error) {
+	query := `
+	UPDATE users
+	SET full_name = COALESCE($1, full_name),
+		phone = COALESCE($2, phone),
+		profile_picture = COALESCE($3, profile_picture)
+		WHERE id = $4::uuid
+		returning id, full_name, email, phone, role, is_active, is_blocked, profile_picture, created_at, updated_at
+	`
+	var user User
+	err := s.db.QueryRow(ctx, query, req.Name, req.Phone, req.ProfilePicture, userID.String()).Scan(
+		&user.ID,
+		&user.Name,
+		&user.Email,
+		&user.Phone,
+		&user.Role,
+		&user.IsActive,
+		&user.IsBlocked,
+		&user.ProfilePicture,
+		&user.CreatedAt,
+		&user.UpdatedAt,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("failed to scan user: %w", err)
+	}
+	return &user, nil
+}
+
+func (s *AuthService) UpdateUserPassword(ctx context.Context, userID uuid.UUID, req UpdateUserPasswordReq) error {
+	var currentPasswordHash string
+	err := s.db.QueryRow(ctx, `SELECT password_hash FROM users WHERE id = $1::uuid`, userID.String()).Scan(&currentPasswordHash)
+	if err != nil {
+		return fmt.Errorf("failed to fetch current password hash: %w", err)
+	}
+
+	// Check if the current password is correct
+	if err := bcrypt.CompareHashAndPassword([]byte(currentPasswordHash), []byte(req.CurrentPassword)); err != nil {
+		return fmt.Errorf("current password is incorrect")
+	}
+
+	// Hash the new password
+	passwordHash, err := bcrypt.GenerateFromPassword([]byte(req.NewPassword), bcrypt.DefaultCost)
+	if err != nil {
+		return fmt.Errorf("failed to hash new password: %w", err)
+	}
+
+	// Update the user's password
+	query := `
+	UPDATE users
+	SET password_hash = $1
+	WHERE id = $2::uuid
+	`
+	_, err = s.db.Exec(ctx, query, string(passwordHash), userID.String())
+	if err != nil {
+		return fmt.Errorf("failed to update user password: %w", err)
+	}
+	return nil
+}
+
+func (s *AuthService) ResetUserPassword(ctx context.Context, email string, newPassword string) error {
+	var userID uuid.UUID
+	err := s.db.QueryRow(ctx, `SELECT id FROM users WHERE email = $1`, email).Scan(&userID)
+	if err != nil {
+		return fmt.Errorf("failed to fetch user ID: %w", err)
+	}
+
+	return s.UpdateUserPassword(ctx, userID, UpdateUserPasswordReq{
+		CurrentPassword: "",
+		NewPassword:     newPassword,
+	})
+}
+
+func (s *AuthService) GetUserAvatarURL(ctx context.Context, userID uuid.UUID) (*string, error) {
+	var avatarURL *string
+	err := s.db.QueryRow(
+		ctx,
+		`SELECT profile_picture FROM users WHERE id = $1::uuid AND deleted_at IS NULL`,
+		userID,
+	).Scan(&avatarURL)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, ErrUserNotFound
+		}
+		return nil, fmt.Errorf("failed to fetch user avatar: %w", err)
+	}
+	return avatarURL, nil
+}
+
+func (s *AuthService) UpdateUserAvatarURL(ctx context.Context, userID uuid.UUID, newAvatarURL string) error {
+	cmdTag, err := s.db.Exec(
+		ctx,
+		`UPDATE users SET profile_picture = $1, updated_at = NOW() WHERE id = $2::uuid AND deleted_at IS NULL`,
+		newAvatarURL,
+		userID,
+	)
+	if err != nil {
+		return fmt.Errorf("failed to update avatar in db: %w", err)
+	}
+	if cmdTag.RowsAffected() == 0 {
+		return ErrUserNotFound
+	}
+
+	if s.rdb != nil {
+		_ = s.rdb.Del(ctx, ProfileCacheKeyPref+userID.String()).Err()
+	}
+	return nil
+}
+func (s *AuthService) UpdateUserEmail(ctx context.Context, userID uuid.UUID, newEmail string) error {
+	query := `
+		UPDATE users
+		SET email = $1,
+		    is_email_verified = true,
+		    updated_at = NOW()
+		WHERE id = $2::uuid AND deleted_at IS NULL
+	`
+	cmdTag, err := s.db.Exec(ctx, query, newEmail, userID)
+	if err != nil {
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+			return ErrEmailExists
+		}
+		return fmt.Errorf("failed to update email in db: %w", err)
+	}
+	if cmdTag.RowsAffected() == 0 {
+		return ErrUserNotFound
+	}
+
+	// Delete profile cache and OTP verification cache in a single Redis call
+	if s.rdb != nil {
+		profileCacheKey := ProfileCacheKeyPref + userID.String()
+		verifyCacheKey := "email_verify:" + newEmail
+		_ = s.rdb.Del(ctx, profileCacheKey, verifyCacheKey).Err()
+	}
+
+	return nil
 }

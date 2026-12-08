@@ -111,7 +111,12 @@ func (s *OrderService) attachItemsToOrders(ctx context.Context, orders []Order) 
 	return rows.Err()
 }
 
-// Checkout user-er cart theke atomic transaction-er madhyome order toiri kore
+var (
+	ErrOnlinePaymentLimitExceeded = errors.New("online payment is limited to ₹5,00,000 per order; please reduce item quantities or choose COD")
+)
+
+const MaxRazorpayOrderAmountINR = 500000.0
+
 func (s *OrderService) Checkout(ctx context.Context, userID uuid.UUID, req CheckoutReq) (*Order, error) {
 	tx, err := s.db.Begin(ctx)
 	if err != nil {
@@ -232,6 +237,12 @@ func (s *OrderService) Checkout(ctx context.Context, userID uuid.UUID, req Check
 	}
 	discountTotal := originalSubtotal - finalSubtotal
 	totalAmount := finalSubtotal + shippingFee
+
+	// Validate online payment limit before creating order or deducting stock
+	method := strings.ToLower(strings.TrimSpace(req.PaymentMethod))
+	if (method == "razorpay" || method == "online") && totalAmount > MaxRazorpayOrderAmountINR {
+		return nil, ErrOnlinePaymentLimitExceeded
+	}
 
 	orderID := uuid.NewV7()
 	orderNumber := generateOrderNumber()
@@ -377,7 +388,6 @@ func (s *OrderService) GetUserOrders(ctx context.Context, userID uuid.UUID, page
 	return orders, total, nil
 }
 
-// GetOrderDetails ekti specific order ebong tar sob item return kore
 func (s *OrderService) GetOrderDetails(ctx context.Context, orderID, requesterID uuid.UUID, requesterRole string) (*Order, error) {
 	var o Order
 	var addrRaw []byte
@@ -414,12 +424,10 @@ func (s *OrderService) GetOrderDetails(ctx context.Context, orderID, requesterID
 	return &singleSlice[0], nil
 }
 
-// CancelOrder user nijer pending/confirmed order cancel korle stock firiye dey
 func (s *OrderService) CancelOrder(ctx context.Context, orderID, userID uuid.UUID) (*Order, error) {
 	return s.changeStatusWithStockRestore(ctx, orderID, userID, "customer", "cancelled", nil)
 }
 
-// AdminUpdateOrderStatus admin order-er status o payment status update kore
 func (s *OrderService) AdminUpdateOrderStatus(ctx context.Context, orderID, adminID uuid.UUID, req UpdateOrderStatusReq) (*Order, error) {
 	return s.changeStatusWithStockRestore(ctx, orderID, adminID, "admin", req.Status, req.PaymentStatus)
 }

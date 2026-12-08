@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"io"
 	"time"
 	"uuid"
 )
@@ -26,17 +27,58 @@ type LoginReq struct {
 	Password string `json:"password"`
 	DeviceID string `json:"device_id"`
 }
-
+type GoogleProfile struct {
+	Sub           string
+	Email         string
+	Name          string
+	EmailVerified bool
+}
 type User struct {
 	ID              uuid.UUID `json:"id"`
 	Name            string    `json:"name"`
 	Email           string    `json:"email"`
 	Phone           *string   `json:"phone"`
 	PasswordHash    string    `json:"-"`
+	IsBlocked       bool      `json:"-"`
 	Role            UserRole  `json:"role"`
 	ProfilePicture  *string   `json:"profile_picture"`
 	IsEmailVerified bool      `json:"is_email_verified"`
 	IsActive        bool      `json:"is_active"`
 	CreatedAt       time.Time `json:"created_at"`
 	UpdatedAt       time.Time `json:"updated_at"`
+}
+
+type Session struct {
+	ID        uuid.UUID `json:"id"`
+	UserID    uuid.UUID `json:"user_id"`
+	DeviceID  string    `json:"device_id"`
+	IP        string    `json:"ip"`
+	UserAgent string    `json:"user_agent"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
+}
+
+type UpdateUserDetailsReq struct {
+	Name           *string `json:"name"`
+	Phone          *string `json:"phone"`
+	ProfilePicture *string `json:"profile_picture"`
+}
+
+type UpdateUserPasswordReq struct {
+	CurrentPassword string `json:"current_password"`
+	NewPassword     string `json:"new_password"`
+}
+
+type ResetPasswordReq struct {
+	Email    string `json:"email"`
+	Password string `json:"password"`
+}
+
+type UploadProfilePicReq struct {
+	File io.Reader `json:"file"`
+}
+
+type ChangeEmailReq struct {
+	Email    string `json:"email"`
+	NewEmail string `json:"new_email"`
 }

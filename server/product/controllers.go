@@ -3,8 +3,8 @@ package product
 import (
 	"Shopkit/global"
 	"errors"
-	"math"
 	"net/http"
+	"strings"
 	"uuid"
 
 	"github.com/gin-gonic/gin"
@@ -27,7 +27,6 @@ func (ctrl *ProductController) ListCategories(c *gin.Context) {
 
 	global.SendSuccess(c, http.StatusOK, "Categories fetched successfully", categories)
 }
-
 func (ctrl *ProductController) ListProducts(c *gin.Context) {
 	var filter ProductFilterQuery
 	if err := c.ShouldBindQuery(&filter); err != nil {
@@ -35,34 +34,27 @@ func (ctrl *ProductController) ListProducts(c *gin.Context) {
 		return
 	}
 
-	if filter.Page < 1 {
-		filter.Page = 1
-	}
 	if filter.Limit < 1 {
 		filter.Limit = 12
 	} else if filter.Limit > 50 {
 		filter.Limit = 50
 	}
 
-	products, total, err := ctrl.service.ListProducts(c.Request.Context(), filter)
+	res, err := ctrl.service.ListProducts(c.Request.Context(), filter)
 	if err != nil {
 		global.SendError(c, http.StatusBadRequest, "Failed to fetch products", err.Error())
 		return
 	}
 
-	totalPages := int(math.Ceil(float64(total) / float64(filter.Limit)))
-
 	global.SendSuccess(c, http.StatusOK, "Products fetched successfully", gin.H{
-		"products": products,
+		"products": res.Products,
 		"pagination": gin.H{
-			"page":        filter.Page,
 			"limit":       filter.Limit,
-			"total":       total,
-			"total_pages": totalPages,
+			"next_cursor": res.NextCursor,
+			"has_more":    res.HasMore,
 		},
 	})
 }
-
 func (ctrl *ProductController) GetProductDetails(c *gin.Context) {
 	identifier := c.Param("id")
 
@@ -87,4 +79,18 @@ func (ctrl *ProductController) GetProductDetails(c *gin.Context) {
 	}
 
 	global.SendSuccess(c, http.StatusOK, "Product details fetched successfully", product)
+}
+
+func (ctrl *ProductController) ListBrands(c *gin.Context) {
+	categoryID := strings.TrimSpace(c.Query("category_id"))
+
+	brands, err := ctrl.service.ListBrands(c.Request.Context(), categoryID)
+	if err != nil {
+		global.SendError(c, http.StatusBadRequest, "Failed to fetch brands", err.Error())
+		return
+	}
+
+	global.SendSuccess(c, http.StatusOK, "Brands fetched successfully", gin.H{
+		"brands": brands,
+	})
 }

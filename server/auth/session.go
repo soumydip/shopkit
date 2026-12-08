@@ -14,9 +14,18 @@ import (
 )
 
 type CachedSession struct {
-	UserID    uuid.UUID `json:"user_id"`
-	SessionID uuid.UUID `json:"session_id"`
-	Role      UserRole  `json:"role"`
+	UserID          uuid.UUID `json:"user_id"`
+	SessionID       uuid.UUID `json:"session_id"`
+	Role            UserRole  `json:"role"`
+	NewRefreshToken string    `json:"-"`
+}
+
+type GracePeriodPayload struct {
+	AccessToken     string    `json:"access_token"`
+	NewRefreshToken string    `json:"new_refresh_token"`
+	UserID          uuid.UUID `json:"user_id"`
+	SessionID       uuid.UUID `json:"session_id"`
+	Role            UserRole  `json:"role"`
 }
 
 func (s *AuthService) createSession(
@@ -110,56 +119,132 @@ func (s *AuthService) createSession(
 	return accessToken, rawRefreshToken, nil
 }
 
+// RefreshAccessToken (Concurrency Safe with 15s Grace Period + Token Rotation)
 func (s *AuthService) RefreshAccessToken(ctx context.Context, rawRefreshToken string) (string, *CachedSession, error) {
-	tokenHash := hashRefreshToken(rawRefreshToken)
-	redisKey := "refresh_token:" + tokenHash
+	oldTokenHash := hashRefreshToken(rawRefreshToken)
+	oldRedisKey := "refresh_token:" + oldTokenHash
+	graceKey := "refresh_grace:" + oldTokenHash
+
+	// ১. প্রথমেই চেক করা: প্যারালাল অন্য কোনো রিকোয়েস্ট কি ইতিমধ্যেই এই টোকেনটি রোটেট করেছে?
+	if graceVal, err := s.rdb.Get(ctx, graceKey).Result(); err == nil {
+		var graceData GracePeriodPayload
+		if jsonErr := json.Unmarshal([]byte(graceVal), &graceData); jsonErr == nil {
+			return graceData.AccessToken, &CachedSession{
+				UserID:          graceData.UserID,
+				SessionID:       graceData.SessionID,
+				Role:            graceData.Role,
+				NewRefreshToken: graceData.NewRefreshToken,
+			}, nil
+		}
+	}
+
+	// ২. একসাথে একাধিক রিকোয়েস্ট এলে যেন শুধু একটি রিকোয়েস্ট DB রোটেট করে (Short Mutex Lock)
+	lockKey := "refresh_lock:" + oldTokenHash
+	acquired, _ := s.rdb.SetNX(ctx, lockKey, "1", 5*time.Second).Result()
+	if !acquired {
+		// অন্য রিকোয়েস্টটি রোটেট শেষ করা পর্যন্ত সামান্য অপেক্ষা (150ms) করে graceKey পড়া
+		time.Sleep(150 * time.Millisecond)
+		if graceVal, err := s.rdb.Get(ctx, graceKey).Result(); err == nil {
+			var graceData GracePeriodPayload
+			if jsonErr := json.Unmarshal([]byte(graceVal), &graceData); jsonErr == nil {
+				return graceData.AccessToken, &CachedSession{
+					UserID:          graceData.UserID,
+					SessionID:       graceData.SessionID,
+					Role:            graceData.Role,
+					NewRefreshToken: graceData.NewRefreshToken,
+				}, nil
+			}
+		}
+	} else {
+		defer s.rdb.Del(ctx, lockKey)
+	}
 
 	var sessionData CachedSession
+	var expiresAt time.Time
 
-	val, err := s.rdb.Get(ctx, redisKey).Result()
+	// ৩. Redis বা DB থেকে সেশন ভ্যালিডেট করা
+	val, err := s.rdb.Get(ctx, oldRedisKey).Result()
 	if err == nil {
 		if jsonErr := json.Unmarshal([]byte(val), &sessionData); jsonErr == nil {
 			revoked, _ := s.rdb.Exists(ctx, "revoked_session:"+sessionData.SessionID.String()).Result()
 			if revoked > 0 {
-				_ = s.rdb.Del(ctx, redisKey).Err()
-				return "", nil, errors.New("সেশনটি বাতিল হয়ে গেছে")
+				_ = s.rdb.Del(ctx, oldRedisKey).Err()
+				return "", nil, errors.New("Refresh token has been revoked")
 			}
-
-			newAccessToken, err := s.generateAccessToken(sessionData.UserID, sessionData.SessionID, sessionData.Role)
-			return newAccessToken, &sessionData, err
+			err = s.db.QueryRow(ctx,
+				`SELECT expires_at FROM sessions WHERE id = $1 AND is_revoked = FALSE AND expires_at > NOW()`,
+				sessionData.SessionID,
+			).Scan(&expiresAt)
+			if err != nil {
+				_ = s.rdb.Del(ctx, oldRedisKey).Err()
+				return "", nil, errors.New("Session expired or revoked")
+			}
 		}
 	} else if !errors.Is(err, redis.Nil) {
 		return "", nil, err
 	}
 
-	var expiresAt time.Time
-	query := `
-		SELECT s.id, s.user_id, s.expires_at, u.role
-		FROM sessions s
-		JOIN users u ON u.id = s.user_id
-		WHERE s.refresh_token_hash = $1
-		  AND s.is_revoked = FALSE
-		  AND s.expires_at > NOW()
-		  AND u.is_active = TRUE
-		  AND u.deleted_at IS NULL
-	`
-	err = s.db.QueryRow(ctx, query, tokenHash).Scan(
-		&sessionData.SessionID, &sessionData.UserID, &expiresAt, &sessionData.Role,
-	)
-	if err != nil {
-		return "", nil, errors.New("Invalid or expired refresh token")
+	// Redis miss হলে DB থেকে সেশন আনা
+	if sessionData.SessionID == uuid.Nil() {
+		query := `
+			SELECT s.id, s.user_id, s.expires_at, u.role
+			FROM sessions s
+			JOIN users u ON u.id = s.user_id
+			WHERE s.refresh_token_hash = $1
+			  AND s.is_revoked = FALSE
+			  AND s.expires_at > NOW()
+			  AND u.is_active = TRUE
+			  AND u.deleted_at IS NULL
+		`
+		err = s.db.QueryRow(ctx, query, oldTokenHash).Scan(
+			&sessionData.SessionID, &sessionData.UserID, &expiresAt, &sessionData.Role,
+		)
+		if err != nil {
+			return "", nil, errors.New("Invalid or expired refresh token")
+		}
 	}
 
-	remainingTTL := time.Until(expiresAt)
-	if remainingTTL > 0 {
-		cacheBytes, _ := json.Marshal(sessionData)
-		_ = s.rdb.Set(ctx, redisKey, cacheBytes, remainingTTL).Err()
+	// ৪. নতুন Refresh Token এবং Access Token তৈরি (Rotation)
+	newRawRefresh, newTokenHash, err := generateRefreshToken()
+	if err != nil {
+		return "", nil, fmt.Errorf("failed to rotate refresh token: %w", err)
 	}
 
 	newAccessToken, err := s.generateAccessToken(sessionData.UserID, sessionData.SessionID, sessionData.Role)
 	if err != nil {
 		return "", nil, err
 	}
+
+	// ৫. PostgreSQL-এ নতুন refresh_token_hash আপডেট করা
+	cmdTag, err := s.db.Exec(ctx,
+		`UPDATE sessions SET refresh_token_hash = $1 WHERE id = $2 AND refresh_token_hash = $3 AND is_revoked = FALSE`,
+		newTokenHash, sessionData.SessionID, oldTokenHash,
+	)
+	if err != nil || cmdTag.RowsAffected() == 0 {
+		return "", nil, errors.New("Session already rotated or revoked")
+	}
+
+	// ৬. Redis-এ নতুন সেশন সেট করা + পুরনো টোকেনের জন্য ১৫ সেকেন্ডের Grace Period রাখা
+	sessionData.NewRefreshToken = newRawRefresh
+	remainingTTL := time.Until(expiresAt)
+
+	pipe := s.rdb.Pipeline()
+	pipe.Del(ctx, oldRedisKey)
+
+	if remainingTTL > 0 {
+		cacheBytes, _ := json.Marshal(sessionData)
+		pipe.Set(ctx, "refresh_token:"+newTokenHash, cacheBytes, remainingTTL)
+	}
+
+	graceBytes, _ := json.Marshal(GracePeriodPayload{
+		AccessToken:     newAccessToken,
+		NewRefreshToken: newRawRefresh,
+		UserID:          sessionData.UserID,
+		SessionID:       sessionData.SessionID,
+		Role:            sessionData.Role,
+	})
+	pipe.Set(ctx, graceKey, graceBytes, 15*time.Second)
+	_, _ = pipe.Exec(ctx)
 
 	return newAccessToken, &sessionData, nil
 }
@@ -182,6 +267,7 @@ func (s *AuthService) RevokeSession(ctx context.Context, sessionID uuid.UUID) er
 
 	pipe := s.rdb.Pipeline()
 	pipe.Del(ctx, "refresh_token:"+tokenHash)
+	pipe.Del(ctx, "refresh_grace:"+tokenHash)
 	pipe.Set(ctx, "revoked_session:"+sessionID.String(), "1", 15*time.Minute)
 	_, err = pipe.Exec(ctx)
 
@@ -209,6 +295,7 @@ func (s *AuthService) RevokeAllUserSessions(ctx context.Context, userID uuid.UUI
 			return err
 		}
 		pipe.Del(ctx, "refresh_token:"+tokenHash)
+		pipe.Del(ctx, "refresh_grace:"+tokenHash)
 		pipe.Set(ctx, "revoked_session:"+sessID.String(), "1", 15*time.Minute)
 	}
 	if err := rows.Err(); err != nil {

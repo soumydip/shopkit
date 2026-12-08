@@ -35,16 +35,6 @@ type VerifyOTPReq struct {
 	OTP   string `json:"otp"`
 }
 
-func (ctrl *OTPController) SendRegisterOTP(ctx *gin.Context) {
-
-	ctrl.sendOTPByPurpose(ctx, PurposeRegister)
-}
-
-func (ctrl *OTPController) VerifyRegisterOTP(ctx *gin.Context) {
-	ctrl.verifyOTPByPurpose(ctx, PurposeRegister)
-
-}
-
 func (ctrl *OTPController) sendOTPByPurpose(ctx *gin.Context, purpose OTPPurpose) {
 	var req SendOTPReq
 	if err := ctx.ShouldBindJSON(&req); err != nil {
@@ -117,4 +107,30 @@ func (ctrl *OTPController) verifyOTPByPurpose(ctx *gin.Context, purpose OTPPurpo
 	}
 
 	global.SendSuccess(ctx, http.StatusOK, "OTP verified successfully")
+}
+
+func (ctrl *OTPController) SendRegisterOTP(ctx *gin.Context) {
+
+	ctrl.sendOTPByPurpose(ctx, PurposeRegister)
+}
+
+func (ctrl *OTPController) VerifyRegisterOTP(ctx *gin.Context) {
+	ctrl.verifyOTPByPurpose(ctx, PurposeRegister)
+
+}
+
+func (ctrl *OTPController) SendResetPasswordOTP(ctx *gin.Context) {
+	ctrl.sendOTPByPurpose(ctx, PurposeResetPassword)
+}
+
+func (ctrl *OTPController) VerifyResetPasswordOTP(ctx *gin.Context) {
+	ctrl.verifyOTPByPurpose(ctx, PurposeResetPassword)
+}
+
+func (ctrl *OTPController) SendEmailChangeOTP(ctx *gin.Context) {
+	ctrl.sendOTPByPurpose(ctx, EmailChange)
+}
+
+func (ctrl *OTPController) VerifyEmailChangeOTP(ctx *gin.Context) {
+	ctrl.verifyOTPByPurpose(ctx, EmailChange)
 }

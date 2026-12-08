@@ -3,12 +3,20 @@ package auth
 import (
 	"Shopkit/global"
 	"Shopkit/notification"
+	"context"
 	"errors"
+	"fmt"
 	"net/http"
+	"net/url"
+	"path/filepath"
+	"strings"
+	"time"
 	"uuid"
 
 	"github.com/gin-gonic/gin"
 )
+
+const oauthCookie = "oauth_state"
 
 func setRefreshTokenCookie(ctx *gin.Context, refreshToken string) {
 	isProd := gin.Mode() == gin.ReleaseMode
@@ -41,15 +49,31 @@ func setAccessTokenCookie(ctx *gin.Context, accessToken string) {
 }
 
 type AuthController struct {
-	service    *AuthService
-	otpService *notification.OTPService
+	service        *AuthService
+	otpService     *notification.OTPService
+	googleService  *GoogleService
+	frontendURL    string
+	uploadServices *global.CloudinaryService
 }
 
-func NewAuthController(service *AuthService, otpService *notification.OTPService) *AuthController {
+func NewAuthController(
+	service *AuthService,
+	otpService *notification.OTPService,
+	googleService *GoogleService,
+	frontendURL string,
+) *AuthController {
+	uploadServices, _ := global.NewCloudinaryService()
 	return &AuthController{
-		service:    service,
-		otpService: otpService,
+		service:        service,
+		otpService:     otpService,
+		googleService:  googleService,
+		frontendURL:    strings.TrimRight(frontendURL, "/"),
+		uploadServices: uploadServices,
 	}
+}
+
+func (c *AuthController) oauthFailRedirect(ctx *gin.Context, code string) {
+	ctx.Redirect(http.StatusFound, c.frontendURL+"/login?error="+url.QueryEscape(code))
 }
 
 func (c *AuthController) Register(ctx *gin.Context) {
@@ -143,6 +167,14 @@ func (c *AuthController) Login(ctx *gin.Context) {
 
 	isverified, err := c.service.IsEmailVerified(ctx.Request.Context(), req.Email)
 	if err != nil {
+		if errors.Is(err, ErrEmailNotFound) {
+			global.SendError(ctx, http.StatusNotFound, "Email not found")
+			return
+		}
+		if errors.Is(err, ErrOAuthLoginRequired) {
+			global.SendError(ctx, http.StatusBadRequest, err.Error())
+			return
+		}
 		global.SendError(ctx, http.StatusInternalServerError, "Failed to check email verification", err.Error())
 		return
 	}
@@ -166,6 +198,14 @@ func (c *AuthController) Login(ctx *gin.Context) {
 			global.SendError(ctx, http.StatusForbidden, err.Error())
 			return
 		}
+		if errors.Is(err, ErrAccountBlocked) {
+			global.SendError(ctx, http.StatusForbidden, err.Error())
+			return
+		}
+		if errors.Is(err, ErrOAuthLoginRequired) {
+			global.SendError(ctx, http.StatusBadRequest, err.Error())
+			return
+		}
 		global.SendError(ctx, http.StatusInternalServerError, "Login failed due to server error")
 		return
 	}
@@ -184,6 +224,84 @@ func (c *AuthController) Login(ctx *gin.Context) {
 	}
 
 	global.SendSuccess(ctx, http.StatusOK, "Login successful", resData)
+}
+func setOAuthStateCookie(ctx *gin.Context, value string, maxAge int) {
+	isProd := gin.Mode() == gin.ReleaseMode
+
+	ctx.SetSameSite(http.SameSiteLaxMode)
+	ctx.SetCookie(
+		oauthCookie,
+		value,
+		maxAge,
+		"/api/v1/auth/OAuth/google",
+		"",
+		isProd,
+		true,
+	)
+}
+
+func (c *AuthController) GoogleLogin(ctx *gin.Context) {
+	if c.googleService == nil {
+		global.SendError(ctx, http.StatusServiceUnavailable, "Google login is currently disabled")
+		return
+	}
+
+	authURL, state, err := c.googleService.AuthURL(ctx.Request.Context())
+	if err != nil {
+		global.SendError(ctx, http.StatusInternalServerError, "Failed to initiate Google login")
+		return
+	}
+
+	setOAuthStateCookie(ctx, state, int(oauthStateTTL.Seconds()))
+	global.SendSuccess(ctx, http.StatusOK, "Google OAuth URL generated", gin.H{
+		"url": authURL,
+	})
+}
+
+func (c *AuthController) GoogleCallback(ctx *gin.Context) {
+	if c.googleService == nil {
+		c.oauthFailRedirect(ctx, "disabled")
+		return
+	}
+
+	cookieState, _ := ctx.Cookie(oauthCookie)
+	setOAuthStateCookie(ctx, "", -1)
+
+	if ctx.Query("error") != "" {
+		c.oauthFailRedirect(ctx, "cancelled")
+		return
+	}
+
+	_, accessToken, refreshToken, err := c.googleService.Login(
+		ctx.Request.Context(),
+		ctx.Query("state"),
+		cookieState,
+		ctx.Query("code"),
+		ctx.Request.UserAgent(),
+		ctx.ClientIP(),
+		ctx.Request.Header.Get("X-Device-ID"),
+	)
+	if err != nil {
+		switch {
+		case errors.Is(err, ErrGoogleInvalidState):
+			c.oauthFailRedirect(ctx, "invalid_state")
+		case errors.Is(err, ErrAccountBlocked):
+			c.oauthFailRedirect(ctx, "blocked")
+		case errors.Is(err, ErrAccountDisabled):
+			c.oauthFailRedirect(ctx, "disabled")
+		case errors.Is(err, ErrEmailNotVerified):
+			c.oauthFailRedirect(ctx, "email_not_verified")
+		case errors.Is(err, ErrInvalidCredentials):
+			c.oauthFailRedirect(ctx, "link_failed")
+		default:
+			c.oauthFailRedirect(ctx, "failed")
+		}
+		return
+	}
+
+	setRefreshTokenCookie(ctx, refreshToken)
+	setAccessTokenCookie(ctx, accessToken)
+	ctx.Redirect(http.StatusFound, c.frontendURL+"/")
 }
 
 func (c *AuthController) GetProfile(ctx *gin.Context) {
@@ -238,4 +356,330 @@ func (ctrl *AuthController) Logout(c *gin.Context) {
 	c.SetCookie("refresh_token", "", -1, "/", "", false, true)
 	c.SetCookie("access_token", "", -1, "/", "", false, true)
 	global.SendSuccess(c, http.StatusOK, "Session revoked successfully")
+}
+
+func (ctrl *AuthController) ResetPassword(c *gin.Context) {
+	var req ResetPasswordReq
+	if err := c.ShouldBindJSON(&req); err != nil {
+		global.SendError(c, http.StatusBadRequest, "Invalid request payload", err.Error())
+		return
+	}
+	if err := req.ValidateResetPassword(); err != nil {
+		global.SendError(c, http.StatusUnprocessableEntity, "Validation failed", err)
+		return
+	}
+	// Check if the email is verified via OTP
+	isVerified, err := ctrl.otpService.IsOTPVerified(c.Request.Context(), notification.PurposeResetPassword, req.Email)
+	if err != nil {
+		global.SendError(c, http.StatusInternalServerError, "Failed to check OTP verification", err.Error())
+		return
+	}
+	if !isVerified {
+		global.SendError(c, http.StatusUnauthorized, "Email is not verified via OTP")
+		return
+	}
+
+	if err := ctrl.service.ResetUserPassword(c.Request.Context(), req.Email, req.Password); err != nil {
+		global.SendError(c, http.StatusInternalServerError, "Failed to reset user password", err.Error())
+		return
+	}
+
+	global.SendSuccess(c, http.StatusOK, "Password reset successfully")
+}
+
+func (ctrl *AuthController) ChangePassword(c *gin.Context) {
+	var req UpdateUserPasswordReq
+	if err := c.ShouldBindJSON(&req); err != nil {
+		global.SendError(c, http.StatusBadRequest, "Invalid request payload", err.Error())
+		return
+	}
+	if err := req.ChangePasswordValidetor(); err != nil {
+		global.SendError(c, http.StatusUnprocessableEntity, "Validation failed", err)
+		return
+	}
+
+	rawUserID, exists := c.Get("userID")
+	if !exists {
+		global.SendError(c, http.StatusUnauthorized, "Unauthorized: user ID not found in context")
+		return
+	}
+	userID := rawUserID.(uuid.UUID)
+
+	if err := ctrl.service.UpdateUserPassword(c.Request.Context(), userID, req); err != nil {
+		global.SendError(c, http.StatusInternalServerError, "Failed to update user password", err.Error())
+		return
+	}
+
+	global.SendSuccess(c, http.StatusOK, "Password updated successfully")
+}
+
+func (ctrl *AuthController) UpdateProfile(c *gin.Context) {
+	var req UpdateUserDetailsReq
+	if err := c.ShouldBindJSON(&req); err != nil {
+		global.SendError(c, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err := req.UpdateProfileValidetor(); err != nil {
+		global.SendError(c, http.StatusUnprocessableEntity, err.Error(), err)
+		return
+	}
+
+	rawUserID, exists := c.Get("userID")
+	if !exists {
+		global.SendError(c, http.StatusUnauthorized, "Unauthorized: user ID not found in context")
+		return
+	}
+	userID, ok := rawUserID.(uuid.UUID)
+	if !ok {
+		global.SendError(c, http.StatusUnauthorized, "Invalid user ID format")
+		return
+	}
+
+	// খালি স্ট্রিং এলে nil করে দেওয়া যাতে DB-তে duplicate "" না পড়ে
+	if req.Phone != nil {
+		trimmed := strings.TrimSpace(*req.Phone)
+		if trimmed == "" {
+			req.Phone = nil
+		} else {
+			req.Phone = &trimmed
+		}
+	}
+
+	if req.Phone != nil {
+		isAvailable, err := ctrl.service.IsNewPhone(c.Request.Context(), *req.Phone, userID)
+		if err != nil {
+			global.SendError(c, http.StatusInternalServerError, "Failed to check phone number", err.Error())
+			return
+		}
+		if !isAvailable {
+			global.SendError(c, http.StatusConflict, "Phone number is already in use")
+			return
+		}
+	}
+
+	updateUserData, err := ctrl.service.UpdateUserProfile(c.Request.Context(), userID, req)
+	if err != nil {
+		if errors.Is(err, ErrPhoneExists) {
+			global.SendError(c, http.StatusConflict, "Phone number is already in use")
+			return
+		}
+		global.SendError(c, http.StatusInternalServerError, "Failed to update user details", err.Error())
+		return
+	}
+
+	global.SendSuccess(c, http.StatusOK, "Profile updated successfully", updateUserData)
+}
+
+func (ctrl *AuthController) DeleteParticulerSession(c *gin.Context) {
+	deleteSessionId := c.Param("session_id")
+	if deleteSessionId == "" {
+		global.SendError(c, http.StatusBadRequest, "Session ID is required")
+		return
+	}
+	_, exists := c.Get("userID")
+	if !exists {
+		global.SendError(c, http.StatusUnauthorized, "Unauthorized: user ID not found in context")
+		return
+	}
+	sessionID, err := uuid.Parse(deleteSessionId)
+	if err != nil {
+		global.SendError(c, http.StatusBadRequest, "Invalid session ID")
+		return
+	}
+
+	if err := ctrl.service.RevokeSession(c.Request.Context(), sessionID); err != nil {
+		global.SendError(c, http.StatusInternalServerError, "Failed to delete user session", err.Error())
+		return
+	}
+	global.SendSuccess(c, http.StatusOK, "Session deleted successfully")
+}
+
+func (ctrl *AuthController) GetAllSessions(c *gin.Context) {
+	rawUserID, exists := c.Get("userID")
+	if !exists {
+		global.SendError(c, http.StatusUnauthorized, "Unauthorized: user ID not found in context")
+		return
+	}
+	userID := rawUserID.(uuid.UUID)
+
+	sessions, err := ctrl.service.GetAllSessions(c.Request.Context(), userID)
+	if err != nil {
+		global.SendError(c, http.StatusInternalServerError, "Failed to get user sessions", err.Error())
+		return
+	}
+	global.SendSuccess(c, http.StatusOK, "Sessions retrieved successfully", sessions)
+}
+
+func (ctrl *AuthController) DeleteAllOtheerSessions(c *gin.Context) {
+	rawUserID, userExists := c.Get("userID")
+	if !userExists {
+		global.SendError(c, http.StatusUnauthorized, "Unauthorized: user ID not found in context")
+		return
+	}
+	sessionId, sessionExists := c.Get("sessionID")
+	if !sessionExists {
+		global.SendError(c, http.StatusUnauthorized, "Unauthorized: session ID not found in context")
+		return
+	}
+	userID := rawUserID.(uuid.UUID)
+	sessionID := sessionId.(uuid.UUID)
+
+	if err := ctrl.service.DeleteAllOthersSessions(c.Request.Context(), userID, sessionID); err != nil {
+		global.SendError(c, http.StatusInternalServerError, "Failed to delete other sessions", err.Error())
+		return
+	}
+	global.SendSuccess(c, http.StatusOK, "Other sessions deleted successfully")
+}
+
+func (ctrl *AuthController) UpdateAvatar(c *gin.Context) {
+	rawUserID, exists := c.Get("userID")
+	if !exists {
+		global.SendError(c, http.StatusUnauthorized, "Unauthorized: user ID not found in context")
+		return
+	}
+	userID, ok := rawUserID.(uuid.UUID)
+	if !ok {
+		global.SendError(c, http.StatusUnauthorized, "Invalid user ID format")
+		return
+	}
+
+	if ctrl.uploadServices == nil {
+		global.SendError(c, http.StatusServiceUnavailable, "Image upload service is currently unavailable")
+		return
+	}
+
+	fileHeader, err := c.FormFile("avatar")
+	if err != nil {
+		global.SendError(c, http.StatusBadRequest, "Avatar image is required", err.Error())
+		return
+	}
+
+	if fileHeader.Size > 2<<20 {
+		global.SendError(c, http.StatusBadRequest, "Image size must be under 2MB")
+		return
+	}
+
+	ext := strings.ToLower(filepath.Ext(fileHeader.Filename))
+	if ext != ".jpg" && ext != ".jpeg" && ext != ".png" && ext != ".webp" {
+		global.SendError(c, http.StatusBadRequest, "Only JPG, PNG, and WebP images are allowed")
+		return
+	}
+
+	file, err := fileHeader.Open()
+	if err != nil {
+		global.SendError(c, http.StatusInternalServerError, "Failed to open uploaded file", err.Error())
+		return
+	}
+	defer file.Close()
+
+	reqCtx := c.Request.Context()
+
+	type oldAvatarResult struct {
+		url *string
+		err error
+	}
+	oldAvatarCh := make(chan oldAvatarResult, 1)
+
+	go func() {
+		url, err := ctrl.service.GetUserAvatarURL(reqCtx, userID)
+		oldAvatarCh <- oldAvatarResult{url: url, err: err}
+	}()
+
+	newAvatarURL, uploadErr := ctrl.uploadServices.UploadProfileImage(reqCtx, file)
+	oldRes := <-oldAvatarCh
+
+	if uploadErr != nil {
+		global.SendError(c, http.StatusInternalServerError, "Failed to upload profile image", uploadErr.Error())
+		return
+	}
+
+	if oldRes.err != nil {
+		go func(url string) {
+			bgCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			_ = ctrl.uploadServices.DeleteProfileImage(bgCtx, url)
+		}(newAvatarURL)
+
+		if errors.Is(oldRes.err, ErrUserNotFound) {
+			global.SendError(c, http.StatusNotFound, "User not found")
+			return
+		}
+		global.SendError(c, http.StatusInternalServerError, "Failed to fetch user profile", oldRes.err.Error())
+		return
+	}
+
+	// ২. ডাটাবেসে নতুন ছবির URL আপডেট + Redis ক্যাশ ক্লিয়ার
+	if err := ctrl.service.UpdateUserAvatarURL(reqCtx, userID, newAvatarURL); err != nil {
+		go func(url string) {
+			bgCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			_ = ctrl.uploadServices.DeleteProfileImage(bgCtx, url)
+		}(newAvatarURL)
+
+		global.SendError(c, http.StatusInternalServerError, "Failed to update profile in database", err.Error())
+		return
+	}
+
+	// ৩. পুরনো ছবি থাকলে Go worker (background goroutine)-এ ডিলিট করা (রেসপন্স ব্লক না করে)
+	if oldRes.url != nil && *oldRes.url != "" && *oldRes.url != newAvatarURL {
+		oldURL := *oldRes.url
+		go func(targetURL string) {
+			bgCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			defer cancel()
+			_ = ctrl.uploadServices.DeleteProfileImage(bgCtx, targetURL)
+		}(oldURL)
+	}
+
+	// ৪. সাথে সাথে ইউজারকে নতুন ছবির URL রিটার্ন করা
+	global.SendSuccess(c, http.StatusOK, "Profile image updated successfully", gin.H{
+		"avatarUrl": newAvatarURL,
+	})
+}
+
+func (ctrl *AuthController) ChangeEmail(c *gin.Context) {
+	var req ChangeEmailReq
+	if err := c.ShouldBindJSON(&req); err != nil {
+		global.SendError(c, http.StatusBadRequest, "Invalid request body", err.Error())
+		return
+	}
+
+	if err := req.ValidateChangeEmail(); err != nil {
+		global.SendError(c, http.StatusBadRequest, "Validation failed", err.Error())
+		return
+	}
+
+	userID, exists := c.Get("userID")
+	fmt.Println("userID:", userID, "exists:", exists)
+	if !exists {
+		global.SendError(c, http.StatusUnauthorized, "Unauthorized: user ID not found in context")
+		return
+	}
+	// check if the new email is already in use by another user
+	isAvailable, err := ctrl.service.IsNewEmail(c.Request.Context(), req.NewEmail)
+	if err != nil {
+		global.SendError(c, http.StatusInternalServerError, "Failed to check email availability", err.Error())
+		return
+	}
+	if !isAvailable {
+		global.SendError(c, http.StatusConflict, "Email is already in use")
+		return
+	}
+
+	// check if the new email is verified via OTP
+	isVerified, err := ctrl.otpService.IsOTPVerified(c.Request.Context(), notification.EmailChange, req.NewEmail)
+	if err != nil {
+		global.SendError(c, http.StatusInternalServerError, "Failed to check OTP verification", err.Error())
+		return
+	}
+	if !isVerified {
+		global.SendError(c, http.StatusUnauthorized, "New email is not verified")
+		return
+	}
+
+	if err := ctrl.service.UpdateUserEmail(c.Request.Context(), userID.(uuid.UUID), req.NewEmail); err != nil {
+		global.SendError(c, http.StatusInternalServerError, "Failed to update email", err.Error())
+		return
+	}
+
+	global.SendSuccess(c, http.StatusOK, "Email updated successfully", nil)
 }

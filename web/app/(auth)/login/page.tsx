@@ -2,6 +2,8 @@ import { Suspense } from "react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { LoginForm } from "@/components/auth/login";
 import { Metadata } from "next";
+import { Skeleton } from "@/components/ui/skeleton";
+import LoginWithGoogle from "@/components/auth/LoginWithGoogle";
 
 export const metadata: Metadata = {
   title: "Login | shopkit",
@@ -16,8 +18,9 @@ export default function LoginPage() {
         <CardTitle>Login</CardTitle>
       </CardHeader>
       <CardContent>
-        <Suspense>
+        <Suspense fallback={<Skeleton className="h-9 w-full" />}>
           <LoginForm />
+          <LoginWithGoogle className="mt-2" />
         </Suspense>
       </CardContent>
     </Card>

@@ -6,6 +6,25 @@ import { toast } from "sonner";
 import { Order, PaymentMethod } from "@/types/payment.types";
 import api from "@/lib/api";
 
+const ONE_HOUR_MS = 60 * 60 * 1000;
+const MAX_ONLINE_PAYMENT_INR = 500000;
+
+function isAwaitingRecentOnlinePayment(
+  order: Order,
+  now = Date.now(),
+): boolean {
+  const createdAtMs = new Date(order.created_at).getTime();
+  const isWithinOneHour =
+    Number.isFinite(createdAtMs) && now - createdAtMs < ONE_HOUR_MS;
+
+  return (
+    isWithinOneHour &&
+    order.payment_method.toLowerCase() !== "cod" &&
+    order.payment_status.toLowerCase() === "pending" &&
+    order.status.toLowerCase() === "pending"
+  );
+}
+
 export interface PlaceOrderPayload {
   payment_method: PaymentMethod | string;
   shipping_address?: Record<string, unknown> | string;
@@ -16,6 +35,7 @@ export interface PlaceOrderPayload {
 }
 
 export interface CreateRazorpayOrderResponse {
+  data: CreateRazorpayOrderResponse;
   payment_id: string;
   order_id: string;
   order_number: string;
@@ -117,13 +137,10 @@ export function useMyOrders() {
     },
     refetchInterval: (query) => {
       const orders = query.state.data ?? [];
-      const hasPendingOnline = orders.some(
-        (order) =>
-          order.payment_method.toLowerCase() !== "cod" &&
-          order.payment_status.toLowerCase() === "pending" &&
-          order.status.toLowerCase() === "pending",
-      );
-      return hasPendingOnline ? 5000 : false;
+      const now = Date.now();
+      return orders.some((order) => isAwaitingRecentOnlinePayment(order, now))
+        ? 5000
+        : false;
     },
   });
 }
@@ -139,11 +156,7 @@ export function useOrderDetails(orderId?: string | null) {
     refetchInterval: (query) => {
       const order = query.state.data;
       if (!order) return false;
-      const isPendingOnline =
-        order.payment_method.toLowerCase() !== "cod" &&
-        order.payment_status.toLowerCase() === "pending" &&
-        order.status.toLowerCase() === "pending";
-      return isPendingOnline ? 5000 : false;
+      return isAwaitingRecentOnlinePayment(order) ? 5000 : false;
     },
   });
 }
@@ -183,6 +196,12 @@ export function useRetryRazorpayPayment() {
 
   return useMutation({
     mutationFn: async (order: Order) => {
+      if (Number(order.total_amount) > MAX_ONLINE_PAYMENT_INR) {
+        throw new Error(
+          "Online payment is limited to ₹5,00,000 (5L) per order.",
+        );
+      }
+
       const loaded = await loadRazorpayScript();
       const RazorpayConstructor = (
         window as unknown as {

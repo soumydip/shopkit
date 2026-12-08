@@ -57,6 +57,8 @@ func handleOrderError(c *gin.Context, err error) {
 		global.SendError(c, http.StatusNotFound, err.Error())
 	case errors.Is(err, ErrForbiddenOrderAccess):
 		global.SendError(c, http.StatusForbidden, err.Error())
+	case errors.Is(err, ErrOnlinePaymentLimitExceeded):
+		global.SendError(c, http.StatusBadRequest, err.Error())
 	default:
 		global.SendError(c, http.StatusInternalServerError, "Order operation failed", err.Error())
 	}
@@ -81,6 +83,7 @@ func (ctrl *OrderController) Checkout(c *gin.Context) {
 
 	ord, err := ctrl.service.Checkout(c.Request.Context(), userID, req)
 	if err != nil {
+		
 		handleOrderError(c, err)
 		return
 	}

@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -89,9 +90,11 @@ func (s *ProductService) invalidateProductCache(ctx context.Context, productID u
 	}
 	_ = s.rdb.Del(ctx, "product:detail:"+productID.String()).Err()
 
-	iter := s.rdb.Scan(ctx, 0, "products:list:*", 100).Iterator()
-	for iter.Next(ctx) {
-		_ = s.rdb.Del(ctx, iter.Val()).Err()
+	for _, pattern := range []string{"products:cursor:*", "product:slug:*"} {
+		iter := s.rdb.Scan(ctx, 0, pattern, 100).Iterator()
+		for iter.Next(ctx) {
+			_ = s.rdb.Del(ctx, iter.Val()).Err()
+		}
 	}
 }
 
@@ -126,7 +129,6 @@ func (s *ProductService) cleanupRemovedImages(oldURLs, newURLs []string) {
 		}
 	}()
 }
-
 
 func (s *ProductService) CreateCategory(ctx context.Context, req CreateCategoryReq) (*Category, error) {
 	id := uuid.NewV7()
@@ -460,31 +462,46 @@ func (s *ProductService) GetProductBySlug(ctx context.Context, slug string) (*Pr
 	return s.GetProductByID(ctx, id)
 }
 
-type cachedProductList struct {
-	Products []Product `json:"products"`
-	Total    int64     `json:"total"`
+func EncodeCursor(c ProductCursor) string {
+	raw, _ := json.Marshal(c)
+	return base64.RawURLEncoding.EncodeToString(raw)
 }
 
-func (s *ProductService) ListProducts(ctx context.Context, filter ProductFilterQuery) ([]Product, int64, error) {
-	if filter.Page < 1 {
-		filter.Page = 1
+func DecodeCursor(encoded string) (*ProductCursor, error) {
+	if encoded == "" {
+		return nil, nil
 	}
+	raw, err := base64.RawURLEncoding.DecodeString(encoded)
+	if err != nil {
+		return nil, errors.New("invalid cursor encoding")
+	}
+	var c ProductCursor
+	if err := json.Unmarshal(raw, &c); err != nil || c.ID == uuid.Nil() {
+		return nil, errors.New("invalid cursor payload")
+	}
+	return &c, nil
+}
+func (s *ProductService) ListProducts(ctx context.Context, filter ProductFilterQuery) (*CursorProductResponse, error) {
 	if filter.Limit < 1 {
 		filter.Limit = 12
 	} else if filter.Limit > 50 {
 		filter.Limit = 50
 	}
-	offset := (filter.Page - 1) * filter.Limit
+
+	cursorData, err := DecodeCursor(strings.TrimSpace(filter.Cursor))
+	if err != nil {
+		return nil, err
+	}
 
 	filterJSON, _ := json.Marshal(filter)
 	hash := sha256.Sum256(filterJSON)
-	cacheKey := "products:list:" + hex.EncodeToString(hash[:12])
+	cacheKey := "products:cursor:" + hex.EncodeToString(hash[:12])
 
 	if s.rdb != nil {
 		if cached, err := s.rdb.Get(ctx, cacheKey).Bytes(); err == nil {
-			var res cachedProductList
+			var res CursorProductResponse
 			if json.Unmarshal(cached, &res) == nil {
-				return res.Products, res.Total, nil
+				return &res, nil
 			}
 		}
 	}
@@ -499,7 +516,7 @@ func (s *ProductService) ListProducts(ctx context.Context, filter ProductFilterQ
 			matchedIDs, _, err := s.indexer.SearchProducts(ctx, searchTerm, 200, 0)
 			if err == nil {
 				if len(matchedIDs) == 0 {
-					return []Product{}, 0, nil
+					return &CursorProductResponse{Products: []Product{}, HasMore: false}, nil
 				}
 				whereClauses = append(whereClauses, fmt.Sprintf("p.id = ANY($%d)", argIdx))
 				args = append(args, matchedIDs)
@@ -515,13 +532,29 @@ func (s *ProductService) ListProducts(ctx context.Context, filter ProductFilterQ
 	if filter.CategoryID != "" {
 		catID, err := uuid.Parse(filter.CategoryID)
 		if err != nil {
-			return nil, 0, fmt.Errorf("invalid category_id filter: %w", err)
+			return nil, fmt.Errorf("invalid category_id filter: %w", err)
 		}
-		whereClauses = append(whereClauses, fmt.Sprintf("p.category_id = $%d", argIdx))
+		whereClauses = append(whereClauses, fmt.Sprintf("(p.category_id = $%d OR c.parent_id = $%d)", argIdx, argIdx))
 		args = append(args, catID)
 		argIdx++
 	}
 
+	// Brand filter (case-insensitive match from JSONB attributes)
+	// Inside ListProducts: replace the single brand filter block with multi-brand support
+	if rawBrand := strings.TrimSpace(filter.Brand); rawBrand != "" {
+		parts := strings.Split(rawBrand, ",")
+		brandList := make([]string, 0, len(parts))
+		for _, b := range parts {
+			if trimmed := strings.ToLower(strings.TrimSpace(b)); trimmed != "" {
+				brandList = append(brandList, trimmed)
+			}
+		}
+		if len(brandList) > 0 {
+			whereClauses = append(whereClauses, fmt.Sprintf("LOWER(TRIM(p.attributes->>'brand')) = ANY($%d)", argIdx))
+			args = append(args, brandList)
+			argIdx++
+		}
+	}
 	if filter.MinPrice > 0 {
 		whereClauses = append(whereClauses, fmt.Sprintf("COALESCE(p.discount_price, p.price) >= $%d", argIdx))
 		args = append(args, filter.MinPrice)
@@ -538,26 +571,53 @@ func (s *ProductService) ListProducts(ctx context.Context, filter ProductFilterQ
 		whereClauses = append(whereClauses, "p.stock > 0")
 	}
 
-	whereSQL := strings.Join(whereClauses, " AND ")
-
-	var total int64
-	countQuery := fmt.Sprintf(`SELECT COUNT(*) FROM products p WHERE %s`, whereSQL)
-	if err := s.db.QueryRow(ctx, countQuery, args...).Scan(&total); err != nil {
-		return nil, 0, err
-	}
-	if total == 0 {
-		return []Product{}, 0, nil
-	}
-
-	orderBy := "p.created_at DESC"
+	// Keyset Cursor sorting: newest, popularity, price_asc, price_desc
+	orderBy := "p.created_at DESC, p.id DESC"
 	switch filter.SortBy {
+	case "popularity":
+		orderBy = "COALESCE((p.attributes->>'rating')::numeric, 0) DESC, p.id DESC"
+		if cursorData != nil {
+			whereClauses = append(whereClauses, fmt.Sprintf(
+				"(COALESCE((p.attributes->>'rating')::numeric, 0) < $%d OR (COALESCE((p.attributes->>'rating')::numeric, 0) = $%d AND p.id < $%d))",
+				argIdx, argIdx, argIdx+1,
+			))
+			args = append(args, cursorData.Rating, cursorData.ID)
+			argIdx += 2
+		}
 	case "price_asc":
-		orderBy = "COALESCE(p.discount_price, p.price) ASC"
+		orderBy = "COALESCE(p.discount_price, p.price) ASC, p.id ASC"
+		if cursorData != nil {
+			whereClauses = append(whereClauses, fmt.Sprintf(
+				"(COALESCE(p.discount_price, p.price) > $%d OR (COALESCE(p.discount_price, p.price) = $%d AND p.id > $%d))",
+				argIdx, argIdx, argIdx+1,
+			))
+			args = append(args, cursorData.Price, cursorData.ID)
+			argIdx += 2
+		}
 	case "price_desc":
-		orderBy = "COALESCE(p.discount_price, p.price) DESC"
-	case "newest":
-		orderBy = "p.created_at DESC"
+		orderBy = "COALESCE(p.discount_price, p.price) DESC, p.id DESC"
+		if cursorData != nil {
+			whereClauses = append(whereClauses, fmt.Sprintf(
+				"(COALESCE(p.discount_price, p.price) < $%d OR (COALESCE(p.discount_price, p.price) = $%d AND p.id < $%d))",
+				argIdx, argIdx, argIdx+1,
+			))
+			args = append(args, cursorData.Price, cursorData.ID)
+			argIdx += 2
+		}
+	default: // "newest"
+		orderBy = "p.created_at DESC, p.id DESC"
+		if cursorData != nil && !cursorData.CreatedAt.IsZero() {
+			whereClauses = append(whereClauses, fmt.Sprintf(
+				"(p.created_at < $%d OR (p.created_at = $%d AND p.id < $%d))",
+				argIdx, argIdx, argIdx+1,
+			))
+			args = append(args, cursorData.CreatedAt, cursorData.ID)
+			argIdx += 2
+		}
 	}
+
+	whereSQL := strings.Join(whereClauses, " AND ")
+	fetchLimit := filter.Limit + 1
 
 	dataQuery := fmt.Sprintf(`
 		SELECT
@@ -568,18 +628,18 @@ func (s *ProductService) ListProducts(ctx context.Context, filter ProductFilterQ
 		JOIN categories c ON c.id = p.category_id
 		WHERE %s
 		ORDER BY %s
-		LIMIT $%d OFFSET $%d
-	`, whereSQL, orderBy, argIdx, argIdx+1)
+		LIMIT $%d
+	`, whereSQL, orderBy, argIdx)
 
-	args = append(args, filter.Limit, offset)
+	args = append(args, fetchLimit)
 
 	rows, err := s.db.Query(ctx, dataQuery, args...)
 	if err != nil {
-		return nil, 0, err
+		return nil, err
 	}
 	defer rows.Close()
 
-	products := make([]Product, 0)
+	products := make([]Product, 0, fetchLimit)
 	for rows.Next() {
 		var p Product
 		if err := rows.Scan(
@@ -587,23 +647,102 @@ func (s *ProductService) ListProducts(ctx context.Context, filter ProductFilterQ
 			&p.Description, &p.SKU, &p.Price, &p.DiscountPrice,
 			&p.Stock, &p.Images, &p.Attributes, &p.IsActive, &p.CreatedAt, &p.UpdatedAt,
 		); err != nil {
-			return nil, 0, err
+			return nil, err
 		}
 		products = append(products, p)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, 0, err
+		return nil, err
+	}
+
+	hasMore := false
+	if len(products) > filter.Limit {
+		hasMore = true
+		products = products[:filter.Limit]
+	}
+
+	var nextCursor string
+	if hasMore && len(products) > 0 {
+		last := products[len(products)-1]
+		effectivePrice := last.Price
+		if last.DiscountPrice != nil {
+			effectivePrice = *last.DiscountPrice
+		}
+		var rating float64
+		if rVal, ok := last.Attributes["rating"]; ok {
+			switch v := rVal.(type) {
+			case float64:
+				rating = v
+			case int:
+				rating = float64(v)
+			}
+		}
+
+		nextCursor = EncodeCursor(ProductCursor{
+			ID:        last.ID,
+			CreatedAt: last.CreatedAt,
+			Price:     effectivePrice,
+			Rating:    rating,
+		})
+	}
+
+	result := &CursorProductResponse{
+		Products:   products,
+		NextCursor: nextCursor,
+		HasMore:    hasMore,
 	}
 
 	if s.rdb != nil {
-		if raw, err := json.Marshal(cachedProductList{Products: products, Total: total}); err == nil {
+		if raw, err := json.Marshal(result); err == nil {
 			_ = s.rdb.Set(ctx, cacheKey, raw, 2*time.Minute).Err()
 		}
 	}
 
-	return products, total, nil
+	return result, nil
 }
 
+// ListBrands returns distinct available brands with active product counts
+func (s *ProductService) ListBrands(ctx context.Context, categoryID string) ([]BrandFacet, error) {
+	query := `
+		SELECT
+			MIN(TRIM(p.attributes->>'brand')) AS brand_name,
+			COUNT(*) AS product_count
+		FROM products p
+		JOIN categories c ON c.id = p.category_id
+		WHERE p.deleted_at IS NULL
+		  AND p.is_active = TRUE
+		  AND COALESCE(TRIM(p.attributes->>'brand'), '') <> ''
+	`
+	args := make([]any, 0)
+	if categoryID != "" {
+		catID, err := uuid.Parse(categoryID)
+		if err != nil {
+			return nil, fmt.Errorf("invalid category_id: %w", err)
+		}
+		query += ` AND (p.category_id = $1 OR c.parent_id = $1)`
+		args = append(args, catID)
+	}
+	query += `
+		GROUP BY LOWER(TRIM(p.attributes->>'brand'))
+		ORDER BY brand_name ASC
+	`
+
+	rows, err := s.db.Query(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	brands := make([]BrandFacet, 0)
+	for rows.Next() {
+		var b BrandFacet
+		if err := rows.Scan(&b.Name, &b.Count); err != nil {
+			return nil, err
+		}
+		brands = append(brands, b)
+	}
+	return brands, rows.Err()
+}
 func (s *ProductService) UpdateProduct(
 	ctx context.Context,
 	productID, userID uuid.UUID,

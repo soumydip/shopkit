@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { toast } from "sonner";
@@ -19,11 +19,14 @@ import {
   RotateCcw,
   Loader2,
   ImageOff,
+  Sparkles,
 } from "lucide-react";
+import { ProductCard } from "@/components/products/ProductCard";
 import { useMounted } from "@/hooks/useMounted";
 import {
   useCategories,
   useProductBySlug,
+  useInfiniteProducts,
   getCategoryTrail,
 } from "@/hooks/useFontPage";
 import { useAddToCart, useCart } from "@/hooks/useCart";
@@ -57,7 +60,57 @@ export function ProductDetailsView({ slug }: { slug: string }) {
   const [quantity, setQuantity] = useState(1);
   const [zoom, setZoom] = useState<{ x: number; y: number } | null>(null);
   const [expanded, setExpanded] = useState(false);
+  const loadMoreSimilarRef = useRef<HTMLDivElement | null>(null);
 
+  // Fetch products from the same category using cursor-based infinite query
+  const {
+    data: similarPages,
+    isLoading: loadingSimilar,
+    fetchNextPage,
+    hasNextPage,
+    isFetchingNextPage,
+  } = useInfiniteProducts({
+    categoryId: product?.category_id || undefined,
+    limit: 8,
+  });
+
+  // Trigger next page fetch when scrolling down to the similar products section
+  useEffect(() => {
+    const sentinel = loadMoreSimilarRef.current;
+    if (
+      !sentinel ||
+      !hasNextPage ||
+      isFetchingNextPage ||
+      !product?.category_id
+    ) {
+      return;
+    }
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries[0]?.isIntersecting) {
+          fetchNextPage();
+        }
+      },
+      { rootMargin: "200px" },
+    );
+
+    observer.observe(sentinel);
+    return () => observer.disconnect();
+  }, [hasNextPage, isFetchingNextPage, fetchNextPage, product?.category_id]);
+
+  // Exclude the currently viewed product and deduplicate items
+  // Exclude the currently viewed product and deduplicate items
+  const similarProducts = (() => {
+    if (!product?.category_id) return [];
+    const raw = similarPages?.pages.flatMap((page) => page.products) ?? [];
+    const seen = new Set<string>([product.id]);
+    return raw.filter((item) => {
+      if (seen.has(item.id)) return false;
+      seen.add(item.id);
+      return true;
+    });
+  })();
   const categoryTrail = product?.category_id
     ? getCategoryTrail(categories, product.category_id)
     : [];
@@ -196,7 +249,7 @@ export function ProductDetailsView({ slug }: { slug: string }) {
   );
 
   return (
-    <div className="container mx-auto px-4 py-6 pb-28 lg:py-8 lg:pb-8">
+    <div className="container mx-auto px-4 py-6 pb-28 lg:py-8 lg:pb-12">
       {/* Breadcrumb */}
       <nav className="mb-5 flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
         <Link href="/" className="hover:text-foreground hover:underline">
@@ -215,7 +268,7 @@ export function ProductDetailsView({ slug }: { slug: string }) {
       </nav>
 
       <div className="grid grid-cols-1 gap-8 lg:grid-cols-12 lg:gap-10">
-        {/* ---------- Left: Gallery (desktop-এ sticky) ---------- */}
+        {/* ---------- Left: Gallery ---------- */}
         <div className="lg:col-span-6">
           <div className="flex flex-col gap-3 lg:sticky lg:top-24 lg:flex-row-reverse">
             {/* Main image */}
@@ -483,6 +536,63 @@ export function ProductDetailsView({ slug }: { slug: string }) {
           )}
         </div>
       </div>
+
+      {/* ---------- Similar Products in Same Category ---------- */}
+      {(loadingSimilar || similarProducts.length > 0) && (
+        <section className="mt-14 border-t pt-10">
+          <div className="mb-5 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Sparkles className="h-5 w-5 text-primary" />
+              <h2 className="text-xl font-bold tracking-tight">
+                Similar Products
+                {product.category_id ? ` in ${product.category_name}` : ""}
+              </h2>
+            </div>
+          </div>
+
+          {loadingSimilar ? (
+            <div className="grid grid-cols-1 gap-6 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4">
+              {Array.from({ length: 4 }).map((_, i) => (
+                <div key={i} className="space-y-3 rounded-xl border p-4">
+                  <Skeleton className="aspect-square w-full rounded-lg" />
+                  <Skeleton className="h-4 w-1/3" />
+                  <Skeleton className="h-5 w-3/4" />
+                  <Skeleton className="h-9 w-full" />
+                </div>
+              ))}
+            </div>
+          ) : (
+            <>
+              <div className="grid grid-cols-1 gap-6 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4">
+                {similarProducts.map((item) => (
+                  <ProductCard key={item.id} product={item} />
+                ))}
+              </div>
+
+              <div
+                ref={loadMoreSimilarRef}
+                className="mt-8 flex justify-center py-2"
+              >
+                {isFetchingNextPage ? (
+                  <div className="flex items-center gap-2 text-sm text-muted-foreground">
+                    <Loader2 className="h-4 w-4 animate-spin text-primary" />
+                    Loading more similar products...
+                  </div>
+                ) : hasNextPage ? (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => fetchNextPage()}
+                  >
+                    Show More
+                  </Button>
+                ) : null}
+              </div>
+            </>
+          )}
+        </section>
+      )}
 
       {!isOutOfStock && (
         <div className="fixed inset-x-0 bottom-0 z-30 border-t bg-background/95 px-4 py-3 backdrop-blur lg:hidden">

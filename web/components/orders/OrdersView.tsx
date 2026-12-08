@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import Link from "next/link";
+import { useQueryClient } from "@tanstack/react-query";
 import {
   Clock,
   CreditCard,
@@ -21,6 +22,8 @@ import {
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader } from "@/components/ui/card";
 import { Order } from "@/types/payment.types";
+
+const MAX_ONLINE_PAYMENT_INR = 500000; // ₹5,00,000 Razorpay limit
 
 function getMinutesLeft(createdAt: string): number {
   const createdTime = new Date(createdAt).getTime();
@@ -77,12 +80,14 @@ function PaymentBadge({ order }: { order: Order }) {
 }
 
 export default function CustomerOrdersPage() {
-  const { data: orders, isLoading, isError } = useMyOrders();
+  const queryClient = useQueryClient();
+  const { data: orders, isLoading, isError, refetch } = useMyOrders();
   const { mutate: cancelOrder, isPending: isCancelling } = useCancelOrder();
   const { mutate: retryPayment, isPending: isPaying } =
     useRetryRazorpayPayment();
 
   const [activeOrderId, setActiveOrderId] = useState<string | null>(null);
+  const [cancelledIds, setCancelledIds] = useState<string[]>([]);
 
   const handleCancel = (orderId: string) => {
     const confirmed = window.confirm(
@@ -92,13 +97,28 @@ export default function CustomerOrdersPage() {
 
     setActiveOrderId(orderId);
     cancelOrder(orderId, {
+      onSuccess: () => {
+        setCancelledIds((prev) =>
+          prev.includes(orderId) ? prev : [...prev, orderId],
+        );
+        void queryClient.invalidateQueries({ queryKey: ["orders"] });
+        void queryClient.invalidateQueries({ queryKey: ["my-orders"] });
+        void queryClient.invalidateQueries({ queryKey: ["products"] });
+        void refetch();
+      },
       onSettled: () => setActiveOrderId(null),
     });
   };
 
   const handleRetryPay = (order: Order) => {
+    if (Number(order.total_amount) > MAX_ONLINE_PAYMENT_INR) return;
     setActiveOrderId(order.id);
     retryPayment(order, {
+      onSuccess: () => {
+        void queryClient.invalidateQueries({ queryKey: ["orders"] });
+        void queryClient.invalidateQueries({ queryKey: ["my-orders"] });
+        void refetch();
+      },
       onSettled: () => setActiveOrderId(null),
     });
   };
@@ -156,19 +176,30 @@ export default function CustomerOrdersPage() {
       ) : (
         <div className="space-y-4">
           {orderList.map((order) => {
-            const normalizedStatus = order.status.toLowerCase();
-            const normalizedPayStatus = order.payment_status.toLowerCase();
-            const normalizedMethod = order.payment_method.toLowerCase();
+            const isLocallyCancelled = cancelledIds.includes(order.id);
+            const effectiveStatus = isLocallyCancelled
+              ? "cancelled"
+              : order.status;
+            const normalizedStatus = effectiveStatus.trim().toLowerCase();
+            const normalizedPayStatus = order.payment_status
+              .trim()
+              .toLowerCase();
+            const normalizedMethod = order.payment_method.trim().toLowerCase();
+            const exceedsOnlineLimit =
+              Number(order.total_amount) > MAX_ONLINE_PAYMENT_INR;
 
             const isOnlineUnpaid =
+              !isLocallyCancelled &&
               normalizedMethod !== "cod" &&
               normalizedStatus === "pending" &&
               (normalizedPayStatus === "pending" ||
                 normalizedPayStatus === "failed");
 
+            // Only pending or confirmed orders can be cancelled; hidden once shipped, delivered, or cancelled
             const canCancel =
-              normalizedStatus === "pending" ||
-              normalizedStatus === "confirmed";
+              !isLocallyCancelled &&
+              (normalizedStatus === "pending" ||
+                normalizedStatus === "confirmed");
 
             const minutesLeft = isOnlineUnpaid
               ? getMinutesLeft(order.created_at)
@@ -190,7 +221,7 @@ export default function CustomerOrdersPage() {
                           order.id.slice(0, 8).toUpperCase()}
                       </Link>
                       <span className="rounded-md border bg-background px-2 py-0.5 text-xs font-semibold capitalize">
-                        {order.status}
+                        {effectiveStatus}
                       </span>
                       <PaymentBadge order={order} />
                     </div>
@@ -220,32 +251,48 @@ export default function CustomerOrdersPage() {
                         <Clock className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
                         <div>
                           <p className="font-semibold">
-                            {minutesLeft > 0
-                              ? `Complete payment within ${minutesLeft} min to keep your items reserved`
-                              : "Reservation window closing soon — auto-cancelling unpaid order"}
+                            {exceedsOnlineLimit
+                              ? "Online payment is limited to ₹5,00,000 (5L) per order"
+                              : minutesLeft > 0
+                                ? `Complete payment within ${minutesLeft} min to keep your items reserved`
+                                : "Reservation window closing soon — auto-cancelling unpaid order"}
                           </p>
                           <p className="mt-0.5 text-amber-800/90">
-                            Already paid? Status updates automatically within a
-                            few seconds.
+                            {exceedsOnlineLimit
+                              ? "Please cancel this order and place a new order using Cash on Delivery (COD)."
+                              : "Already paid? Status updates automatically within a few seconds."}
                           </p>
                         </div>
                       </div>
 
-                      <Button
-                        size="sm"
-                        className="shrink-0 gap-1.5"
-                        disabled={isPaying && isThisBusy}
-                        onClick={() => handleRetryPay(order)}
+                      <div
+                        title={
+                          exceedsOnlineLimit
+                            ? "Only ₹5,00,000 (5L) limit allowed for online payment"
+                            : undefined
+                        }
+                        className="shrink-0"
                       >
-                        {isPaying && isThisBusy ? (
-                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                        ) : (
-                          <CreditCard className="h-3.5 w-3.5" />
-                        )}
-                        {normalizedPayStatus === "failed"
-                          ? "Retry Payment"
-                          : "Pay Now"}
-                      </Button>
+                        <Button
+                          size="sm"
+                          className="shrink-0 gap-1.5"
+                          disabled={
+                            exceedsOnlineLimit || (isPaying && isThisBusy)
+                          }
+                          onClick={() => handleRetryPay(order)}
+                        >
+                          {isPaying && isThisBusy ? (
+                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          ) : (
+                            <CreditCard className="h-3.5 w-3.5" />
+                          )}
+                          {exceedsOnlineLimit
+                            ? "5L Limit Exceeded"
+                            : normalizedPayStatus === "failed"
+                              ? "Retry Payment"
+                              : "Pay Now"}
+                        </Button>
+                      </div>
                     </div>
                   )}
 

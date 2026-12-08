@@ -127,15 +127,17 @@ CREATE INDEX IF NOT EXISTS idx_payments_order_id ON payments(order_id);
 CREATE INDEX IF NOT EXISTS idx_payments_user_id ON payments(user_id);
 CREATE INDEX IF NOT EXISTS idx_payments_gateway_order_id ON payments(gateway_order_id);
 
-ALTER TABLE orders
-DROP CONSTRAINT IF EXISTS orders_payment_method_check;
 
 ALTER TABLE orders
 ADD CONSTRAINT orders_payment_method_check
-CHECK (payment_method IN ('cod', 'razorpay', 'COD', 'RAZORPAY'));
+CHECK (payment_method IN ('cod', 'razorpay', 'COD', 'RAZORPAY', 'online')) NOT VALID;
+
+TRUNCATE TABLE 
+  orders
+RESTART IDENTITY CASCADE;
 
 select * from products;
 select * from categories;
 select * from cart_items;
 select * from orders;
-
+select * from users;

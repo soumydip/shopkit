@@ -259,7 +259,7 @@ func (s *PaymentService) VerifyPayment(ctx context.Context, userID uuid.UUID, re
 	return &p, nil
 }
 
-func (s *PaymentService) HandleWebhook(ctx context.Context, rawBody []byte, signature string) error {
+func (s *PaymentService) HandleWebhook(ctx context.Context, rawBody []byte, signature, eventID string) error {
 	if s.webhookSecret == "" {
 		return ErrGatewayConfigMissing
 	}
@@ -280,6 +280,11 @@ func (s *PaymentService) HandleWebhook(ctx context.Context, rawBody []byte, sign
 					ErrorDescription string `json:"error_description"`
 				} `json:"entity"`
 			} `json:"payment"`
+			Order struct {
+				Entity struct {
+					ID string `json:"id"`
+				} `json:"entity"`
+			} `json:"order"`
 		} `json:"payload"`
 	}
 
@@ -288,7 +293,11 @@ func (s *PaymentService) HandleWebhook(ctx context.Context, rawBody []byte, sign
 	}
 
 	entity := event.Payload.Payment.Entity
-	if entity.OrderID == "" {
+	rzpOrderID := entity.OrderID
+	if rzpOrderID == "" {
+		rzpOrderID = event.Payload.Order.Entity.ID
+	}
+	if rzpOrderID == "" {
 		return nil
 	}
 
@@ -305,7 +314,7 @@ func (s *PaymentService) HandleWebhook(ctx context.Context, rawBody []byte, sign
 		FROM payments
 		WHERE gateway_order_id = $1
 		FOR UPDATE
-	`, entity.OrderID).Scan(&paymentID, &shopkitOrderID, &currentStatus)
+	`, rzpOrderID).Scan(&paymentID, &shopkitOrderID, &currentStatus)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
@@ -368,3 +377,5 @@ func computeHMACSHA256(message, secret string) string {
 	mac.Write([]byte(message))
 	return hex.EncodeToString(mac.Sum(nil))
 }
+
+

@@ -204,3 +204,13 @@ func (s *CloudinaryService) UploadImagesParallel(ctx context.Context, files []io
 
 	return results, nil
 }
+
+
+
+func (s *CloudinaryService) UploadProfileImage(ctx context.Context, file io.Reader) (string, error) {
+	return s.UploadImage(ctx, file, "shopkit/profile")
+}
+
+func (s *CloudinaryService) DeleteProfileImage(ctx context.Context, publicID string) error {
+	return s.DeleteImage(ctx, publicID)
+}

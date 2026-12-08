@@ -17,7 +17,7 @@ export function ProductCard({ product }: { product: Product }) {
   const inCart =
     cart?.items.find((i) => i.product_id === product.id)?.quantity ?? 0;
   const outOfStock = product.stock <= 0;
-  const remaining = Math.max(product.stock - inCart, 0); 
+  const remaining = Math.max(product.stock - inCart, 0);
   const canAdd = !outOfStock && remaining > 0;
   const lowStock = !outOfStock && product.stock <= 5;
   const { hasDiscount, finalPrice, percentOff } = getPricing(product);
@@ -106,7 +106,7 @@ export function ProductCard({ product }: { product: Product }) {
           </div>
 
           <p className="mb-3 h-4 text-xs text-orange-600">
-            {lowStock ? `মাত্র ${product.stock}টি বাকি` : ""}
+            {lowStock ? `Only ${product.stock} items left` : ""}
           </p>
 
           <div className="flex items-center gap-2">

@@ -23,6 +23,7 @@ const (
 	PurposeRegister      OTPPurpose = "register"
 	PurposeLogin         OTPPurpose = "login"
 	PurposeResetPassword OTPPurpose = "reset_password"
+	EmailChange          OTPPurpose = "email_change"
 
 	otpTTL         = 5 * time.Minute
 	otpCooldownTTL = 60 * time.Second

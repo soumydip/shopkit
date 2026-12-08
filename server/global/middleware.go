@@ -11,26 +11,38 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 )
 
+var ErrUserBlocked = errors.New("account is blocked by admin")
+
 type SessionInfo struct {
-	UserID    uuid.UUID
-	SessionID uuid.UUID
-	Role      string
+	UserID          uuid.UUID
+	SessionID       uuid.UUID
+	Role            string
+	NewRefreshToken string
 }
 
 type AuthProvider interface {
 	VerifyAccessToken(tokenStr string) (*SessionInfo, error)
 	IsSessionRevoked(ctx context.Context, sessionID uuid.UUID) (bool, error)
+	IsUserBlocked(ctx context.Context, userID uuid.UUID) (bool, error)
 	RefreshSession(ctx context.Context, rawRefreshToken string) (string, *SessionInfo, error)
+}
+
+func ClearRefreshCookie(c *gin.Context) {
+	isProd := gin.Mode() == gin.ReleaseMode
+	c.SetSameSite(http.SameSiteLaxMode)	
+	c.SetCookie("refresh_token", "", -1, "/", "", isProd, true)
 }
 
 func AuthMiddleware(provider AuthProvider) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		ctx := c.Request.Context()
-		authHeader := c.GetHeader("Authorization")
 
-		var tokenStr string
-		if strings.HasPrefix(authHeader, "Bearer ") {
-			tokenStr = strings.TrimPrefix(authHeader, "Bearer ")
+		tokenStr, _ := c.Cookie("access_token")
+		if tokenStr == "" {
+			authHeader := c.GetHeader("Authorization")
+			if strings.HasPrefix(authHeader, "Bearer ") {
+				tokenStr = strings.TrimPrefix(authHeader, "Bearer ")
+			}
 		}
 
 		if tokenStr != "" {
@@ -43,7 +55,21 @@ func AuthMiddleware(provider AuthProvider) gin.HandlerFunc {
 					return
 				}
 				if revoked {
+					ClearAuthCookies(c)
 					SendError(c, http.StatusUnauthorized, "Session expired, please login again")
+					c.Abort()
+					return
+				}
+
+				blocked, err := provider.IsUserBlocked(ctx, info.UserID)
+				if err != nil {
+					SendError(c, http.StatusInternalServerError, "Failed to verify account status")
+					c.Abort()
+					return
+				}
+				if blocked {
+					ClearAuthCookies(c)
+					SendError(c, http.StatusForbidden, "Your account has been suspended by admin")
 					c.Abort()
 					return
 				}
@@ -56,12 +82,14 @@ func AuthMiddleware(provider AuthProvider) gin.HandlerFunc {
 			}
 
 			if !errors.Is(err, jwt.ErrTokenExpired) {
+				ClearAuthCookies(c)
 				SendError(c, http.StatusUnauthorized, "Invalid access token")
 				c.Abort()
 				return
 			}
 		}
 
+		// access Token expire set new access Token
 		rawRefreshToken, err := c.Cookie("refresh_token")
 		if err != nil || rawRefreshToken == "" {
 			SendError(c, http.StatusUnauthorized, "Unauthorized: login required")
@@ -71,15 +99,16 @@ func AuthMiddleware(provider AuthProvider) gin.HandlerFunc {
 
 		newAccessToken, sessionInfo, err := provider.RefreshSession(ctx, rawRefreshToken)
 		if err != nil {
-			isProd := gin.Mode() == gin.ReleaseMode
-			c.SetSameSite(http.SameSiteLaxMode)
-			c.SetCookie("refresh_token", "", -1, "/", "", isProd, true)
-			SendError(c, http.StatusUnauthorized, "Session expired, please login again")
+			ClearAuthCookies(c)
+			if errors.Is(err, ErrUserBlocked) {
+				SendError(c, http.StatusForbidden, "Your account has been suspended by admin")
+			} else {
+				SendError(c, http.StatusUnauthorized, "Session expired, please login again")
+			}
 			c.Abort()
 			return
 		}
-
-		c.Header("X-New-Access-Token", newAccessToken)
+		SetAuthCookies(c, newAccessToken, sessionInfo.NewRefreshToken)
 
 		c.Set("userID", sessionInfo.UserID)
 		c.Set("sessionID", sessionInfo.SessionID)

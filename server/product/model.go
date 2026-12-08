@@ -39,6 +39,39 @@ type Product struct {
 	CreatedAt     time.Time      `json:"created_at"`
 	UpdatedAt     time.Time      `json:"updated_at"`
 }
+type CachedProductList struct {
+	Products []Product `json:"products"`
+	Total    int64     `json:"total"`
+}
+
+type ProductCursor struct {
+	ID        uuid.UUID `json:"id"`
+	CreatedAt time.Time `json:"created_at,omitempty"`
+	Price     float64   `json:"price,omitempty"`
+	Rating    float64   `json:"rating,omitempty"`
+}
+
+type ProductFilterQuery struct {
+	Cursor     string  `form:"cursor"`
+	Limit      int     `form:"limit"`
+	Search     string  `form:"search"`
+	CategoryID string  `form:"category_id"`
+	Brand      string  `form:"brand"`
+	MinPrice   float64 `form:"min_price"`
+	MaxPrice   float64 `form:"max_price"`
+	InStock    bool    `form:"in_stock"`
+	SortBy     string  `form:"sort_by"`
+}
+type BrandFacet struct {
+	Name  string `json:"name"`
+	Count int64  `json:"count"`
+}
+
+type CursorProductResponse struct {
+	Products   []Product `json:"products"`
+	NextCursor string    `json:"next_cursor,omitempty"`
+	HasMore    bool      `json:"has_more"`
+}
 
 type CreateCategoryReq struct {
 	ParentID    *string `json:"parent_id"`
@@ -121,15 +154,4 @@ func (r UpdateProductReq) Validate() error {
 		validation.Field(&r.Stock, validation.When(r.Stock != nil, validation.Min(0))),
 		validation.Field(&r.Images, validation.Each(is.URL)),
 	)
-}
-
-type ProductFilterQuery struct {
-	Search     string  `form:"search"`
-	CategoryID string  `form:"category_id"`
-	MinPrice   float64 `form:"min_price"`
-	MaxPrice   float64 `form:"max_price"`
-	InStock    bool    `form:"in_stock"`
-	SortBy     string  `form:"sort_by"`
-	Page       int     `form:"page"`
-	Limit      int     `form:"limit"`
 }

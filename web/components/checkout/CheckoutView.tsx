@@ -14,6 +14,7 @@ import {
   ArrowLeft,
   Lock,
   ShoppingBag,
+  AlertCircle,
 } from "lucide-react";
 import { toast } from "sonner";
 import { useMe } from "@/hooks/useAuth";
@@ -38,6 +39,8 @@ import {
 } from "@/components/ui/card";
 import { Separator } from "@/components/ui/separator";
 import { Skeleton } from "@/components/ui/skeleton";
+
+const MAX_ONLINE_PAYMENT_INR = 500000; // ₹5,00,000 Razorpay limit
 
 const checkoutSchema = z.object({
   full_name: z.string().min(2, "Full name is required"),
@@ -67,6 +70,12 @@ export function CheckoutView() {
 
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>("razorpay");
   const [orderCompleted, setOrderCompleted] = useState(false);
+
+  const totalAmount = cart?.finalTotal ?? 0;
+  const exceedsOnlineLimit = totalAmount > MAX_ONLINE_PAYMENT_INR;
+  const activePaymentMethod: PaymentMethod = exceedsOnlineLimit
+    ? "cod"
+    : paymentMethod;
 
   const {
     register,
@@ -129,10 +138,10 @@ export function CheckoutView() {
     try {
       const orderRes = await placeOrder({
         shipping_address: values,
-        payment_method: paymentMethod,
+        payment_method: activePaymentMethod,
       });
 
-      const orderData = (orderRes?.data ?? orderRes) as Record<string, unknown>;
+      const orderData = orderRes as unknown as Record<string, unknown>;
       const orderObj =
         (orderData?.order as Record<string, unknown>) ?? orderData;
       const orderId = String(orderObj?.id ?? orderData?.order_id ?? "");
@@ -140,7 +149,7 @@ export function CheckoutView() {
         orderObj?.order_number ?? orderId.slice(0, 8).toUpperCase(),
       );
 
-      if (paymentMethod === "cod") {
+      if (activePaymentMethod === "cod") {
         setOrderCompleted(true);
         toast.success("Order placed successfully!");
         router.push("/orders");
@@ -148,7 +157,7 @@ export function CheckoutView() {
       }
 
       const payRes = await createPaymentOrder(orderId);
-      const payData = (payRes?.data ?? payRes) as Record<string, unknown>;
+      const payData = payRes as unknown as Record<string, unknown>;
 
       const razorpayOrderId = String(payData?.razorpay_order_id ?? "");
       const amountInPaise = Number(
@@ -224,8 +233,7 @@ export function CheckoutView() {
       });
 
       rzp.open();
-    } catch {
-    }
+    } catch {}
   };
 
   return (
@@ -372,46 +380,90 @@ export function CheckoutView() {
               </CardTitle>
             </CardHeader>
 
-            <CardContent className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <button
-                type="button"
-                onClick={() => setPaymentMethod("razorpay")}
-                className={cn(
-                  "flex items-start gap-3 rounded-xl border-2 p-4 text-left transition-all",
-                  paymentMethod === "razorpay"
-                    ? "border-primary bg-primary/5"
-                    : "border-border hover:border-muted-foreground/40",
-                )}
-              >
-                <CreditCard className="mt-0.5 h-5 w-5 shrink-0 text-primary" />
-                <div className="space-y-1">
-                  <p className="text-sm font-semibold">Pay Online (Razorpay)</p>
-                  <p className="text-xs text-muted-foreground">
-                    UPI, QR Code, Credit/Debit Cards &amp; NetBanking
-                  </p>
-                </div>
-              </button>
+            <CardContent className="space-y-3">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                {/* Online Payment Option with ₹5L Limit Tooltip & Disabled State */}
+                <div
+                  title={
+                    exceedsOnlineLimit
+                      ? "Online payment limit is ₹5,00,000 (5L) per order"
+                      : undefined
+                  }
+                  className={cn(
+                    "group relative",
+                    exceedsOnlineLimit && "cursor-not-allowed",
+                  )}
+                >
+                  <button
+                    type="button"
+                    disabled={exceedsOnlineLimit}
+                    onClick={() => setPaymentMethod("razorpay")}
+                    className={cn(
+                      "flex h-full w-full items-start gap-3 rounded-xl border-2 p-4 text-left transition-all",
+                      exceedsOnlineLimit
+                        ? "pointer-events-none border-border bg-muted/40 opacity-50"
+                        : activePaymentMethod === "razorpay"
+                          ? "border-primary bg-primary/5"
+                          : "border-border hover:border-muted-foreground/40",
+                    )}
+                  >
+                    <CreditCard className="mt-0.5 h-5 w-5 shrink-0 text-primary" />
+                    <div className="space-y-1">
+                      <p className="text-sm font-semibold">
+                        Pay Online (Razorpay)
+                      </p>
+                      <p className="text-xs text-muted-foreground">
+                        UPI, QR Code, Credit/Debit Cards &amp; NetBanking
+                      </p>
+                      {exceedsOnlineLimit && (
+                        <p className="pt-0.5 text-[11px] font-medium text-amber-600 dark:text-amber-400">
+                          Only up to ₹5,00,000 limit
+                        </p>
+                      )}
+                    </div>
+                  </button>
 
-              <button
-                type="button"
-                onClick={() => setPaymentMethod("cod")}
-                className={cn(
-                  "flex items-start gap-3 rounded-xl border-2 p-4 text-left transition-all",
-                  paymentMethod === "cod"
-                    ? "border-primary bg-primary/5"
-                    : "border-border hover:border-muted-foreground/40",
-                )}
-              >
-                <Banknote className="mt-0.5 h-5 w-5 shrink-0 text-emerald-600" />
-                <div className="space-y-1">
-                  <p className="text-sm font-semibold">
-                    Cash on Delivery (COD)
-                  </p>
-                  <p className="text-xs text-muted-foreground">
-                    Pay with cash or UPI when your order arrives
-                  </p>
+                  {/* Custom Hover Tooltip when disabled */}
+                  {exceedsOnlineLimit && (
+                    <div className="pointer-events-none absolute -top-9 left-1/2 z-20 -translate-x-1/2 whitespace-nowrap rounded-md bg-foreground px-2.5 py-1 text-xs font-medium text-background opacity-0 shadow-md transition-opacity group-hover:opacity-100">
+                      Only ₹5,00,000 (5L) limit allowed for online payment
+                    </div>
+                  )}
                 </div>
-              </button>
+
+                {/* COD Payment Option */}
+                <button
+                  type="button"
+                  onClick={() => setPaymentMethod("cod")}
+                  className={cn(
+                    "flex items-start gap-3 rounded-xl border-2 p-4 text-left transition-all",
+                    activePaymentMethod === "cod"
+                      ? "border-primary bg-primary/5"
+                      : "border-border hover:border-muted-foreground/40",
+                  )}
+                >
+                  <Banknote className="mt-0.5 h-5 w-5 shrink-0 text-emerald-600" />
+                  <div className="space-y-1">
+                    <p className="text-sm font-semibold">
+                      Cash on Delivery (COD)
+                    </p>
+                    <p className="text-xs text-muted-foreground">
+                      Pay with cash or UPI when your order arrives
+                    </p>
+                  </div>
+                </button>
+              </div>
+
+              {exceedsOnlineLimit && (
+                <div className="flex items-start gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-700 dark:text-amber-400">
+                  <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                  <span>
+                    Online payment is disabled because your order total exceeds
+                    the <strong>₹5,00,000 (5L)</strong> limit. Switched to{" "}
+                    <strong>Cash on Delivery (COD)</strong>.
+                  </span>
+                </div>
+              )}
             </CardContent>
           </Card>
         </div>
@@ -498,7 +550,7 @@ export function CheckoutView() {
               <Lock className="h-4 w-4" />
               {isSubmitting
                 ? "Processing..."
-                : paymentMethod === "razorpay"
+                : activePaymentMethod === "razorpay"
                   ? `Pay ₹${cart?.finalTotal.toLocaleString("en-IN")}`
                   : "Place COD Order"}
             </Button>

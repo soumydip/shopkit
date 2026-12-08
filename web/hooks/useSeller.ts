@@ -15,7 +15,7 @@ export async function compressImageWithStats(
   maxDimension = 1400,
   quality = 0.82,
 ): Promise<CompressedImageResult> {
-  const originalSize = file.size;
+  const originalSize = file.size; 
 
   if (!file.type.startsWith("image/") || file.size < 200 * 1024) {
     return { file, originalSize, compressedSize: originalSize };

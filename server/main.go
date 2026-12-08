@@ -9,7 +9,7 @@ import (
 	"Shopkit/order"
 	"Shopkit/payment"
 	"Shopkit/product"
-	"Shopkit/routes"
+	"Shopkit/users"
 	"context"
 	"errors"
 	"log"
@@ -62,6 +62,11 @@ func main() {
 		log.Fatal("JWT_SECRET environment variable is required")
 	}
 
+	frontendURL := os.Getenv("FRONTEND_URL")
+	if frontendURL == "" {
+		frontendURL = "http://localhost:3000"
+	}
+
 	// Cloudinary worker initialization
 	cldService, err := global.NewCloudinaryService()
 	if err != nil {
@@ -78,24 +83,46 @@ func main() {
 		Product:      product.NewProductService(pgPool, redisClient, nil, bgWorker.EnqueueImageDelete),
 	}
 
-	authCtrl := auth.NewAuthController(svcs.Auth, svcs.Notification)
+	// Google OAuth Service initialization
+	var googleService *auth.GoogleService
+	googleClientID := os.Getenv("GOOGLE_CLIENT_ID")
+	googleClientSecret := os.Getenv("GOOGLE_CLIENT_SECRET")
+	googleRedirectURL := os.Getenv("GOOGLE_REDIRECT_URL")
+
+	if googleClientID != "" && googleClientSecret != "" && googleRedirectURL != "" {
+		googleService, err = auth.NewGoogleService(ctx, svcs.Auth, redisClient, auth.GoogleConfig{
+			ClientID:     googleClientID,
+			ClientSecret: googleClientSecret,
+			RedirectURL:  googleRedirectURL,
+		})
+		if err != nil {
+			log.Printf("Warning: Google OAuth init failed: %v", err)
+		} else {
+			log.Println("Google OAuth initialized")
+		}
+	} else {
+		log.Println("Warning: Google OAuth env variables missing, Google login disabled")
+	}
+
+	authCtrl := auth.NewAuthController(svcs.Auth, svcs.Notification, googleService, frontendURL)
 	notificationCtrl := notification.NewOTPController(svcs.Notification, svcs.Auth)
 	productCtrl := product.NewProductController(svcs.Product)
 	uploadCtrl := product.NewUploadController(cldService, bgWorker.EnqueueImageDelete)
 	cartService := cart.NewCartService(pgPool, redisClient)
 	cartCtrl := cart.NewCartController(cartService)
+
 	orderService := order.NewOrderService(pgPool, redisClient)
+	orderService.StartExpiredOrderWorker(ctx)
 	orderCtrl := order.NewOrderController(orderService)
+
 	paymentService := payment.NewPaymentService(pgPool)
 	paymentCtrl := payment.NewPaymentController(paymentService)
 
+	adminUserSrvices := users.NewUserManagementService(pgPool, redisClient)
+	AdminUserCtrl := users.NewUserController(adminUserSrvices)
+
 	r := gin.New()
 	r.Use(gin.Logger(), gin.Recovery())
-
-	frontendURL := os.Getenv("FRONTEND_URL")
-	if frontendURL == "" {
-		frontendURL = "http://localhost:3000"
-	}
 
 	allowedOrigins := []string{frontendURL}
 	if adminURL := os.Getenv("ADMIN_URL"); adminURL != "" {
@@ -118,13 +145,14 @@ func main() {
 	// API v1 Routes
 	v1 := r.Group("/api/v1")
 	{
-		routes.RegisterRoutes(v1, authCtrl, svcs.Auth)
-		routes.RegisterNotificationRoutes(v1, notificationCtrl, svcs.Notification)
+		auth.RegisterAuthRoutes(v1, authCtrl, svcs.Auth)
+		notification.RegisterNotificationRoutes(v1, notificationCtrl, svcs.Notification, svcs.Auth)
 
-		routes.RegisterProductRoutes(v1, svcs.Auth, productCtrl, uploadCtrl)
-		routes.RegisterCartRoutes(v1, svcs.Auth, cartCtrl)
+		product.RegisterProductRoutes(v1, svcs.Auth, productCtrl, uploadCtrl)
+		cart.RegisterCartRoutes(v1, svcs.Auth, cartCtrl)
 		order.RegisterOrderRoutes(v1, svcs.Auth, orderCtrl)
 		payment.RegisterRoutes(v1, svcs.Auth, paymentCtrl)
+		users.RegisterUserManagementRoutes(v1, svcs.Auth, AdminUserCtrl)
 	}
 
 	// 404 handler

@@ -50,3 +50,42 @@ CREATE TRIGGER set_users_updated_at
 BEFORE UPDATE ON users
 FOR EACH ROW
 EXECUTE FUNCTION trigger_set_updated_at();
+
+
+select * from users;
+select * from sessions;
+UPDATE users SET role = 'admin' WHERE email = 'maitysoumyadip22@gmail.com';
+ALTER TABLE users ADD COLUMN IF NOT EXISTS lock_until TIMESTAMPTZ NULL;
+
+
+CREATE EXTENSION IF NOT EXISTS pg_trgm;
+
+CREATE INDEX IF NOT EXISTS idx_users_fullname_trgm
+  ON users USING gin (full_name gin_trgm_ops) WHERE deleted_at IS NULL;
+CREATE INDEX IF NOT EXISTS idx_users_email_trgm
+  ON users USING gin (email gin_trgm_ops) WHERE deleted_at IS NULL;
+
+CREATE INDEX IF NOT EXISTS idx_users_name_id
+  ON users (LOWER(full_name), id) WHERE deleted_at IS NULL;
+CREATE INDEX IF NOT EXISTS idx_users_created_id
+  ON users (created_at, id) WHERE deleted_at IS NULL;
+
+
+
+
+ALTER TABLE users ALTER COLUMN password_hash DROP NOT NULL; 
+
+CREATE TABLE IF NOT EXISTS auth_identities (
+    id UUID PRIMARY KEY,
+    user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    provider VARCHAR(20) NOT NULL,         
+    provider_user_id VARCHAR(100) NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    UNIQUE (provider, provider_user_id)
+);
+CREATE INDEX IF NOT EXISTS idx_identities_user_id ON auth_identities(user_id);
+
+
+
+
+  

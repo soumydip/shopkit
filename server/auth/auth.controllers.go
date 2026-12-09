@@ -608,7 +608,6 @@ func (ctrl *AuthController) UpdateAvatar(c *gin.Context) {
 		return
 	}
 
-	// ২. ডাটাবেসে নতুন ছবির URL আপডেট + Redis ক্যাশ ক্লিয়ার
 	if err := ctrl.service.UpdateUserAvatarURL(reqCtx, userID, newAvatarURL); err != nil {
 		go func(url string) {
 			bgCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -620,7 +619,6 @@ func (ctrl *AuthController) UpdateAvatar(c *gin.Context) {
 		return
 	}
 
-	// ৩. পুরনো ছবি থাকলে Go worker (background goroutine)-এ ডিলিট করা (রেসপন্স ব্লক না করে)
 	if oldRes.url != nil && *oldRes.url != "" && *oldRes.url != newAvatarURL {
 		oldURL := *oldRes.url
 		go func(targetURL string) {
@@ -630,7 +628,6 @@ func (ctrl *AuthController) UpdateAvatar(c *gin.Context) {
 		}(oldURL)
 	}
 
-	// ৪. সাথে সাথে ইউজারকে নতুন ছবির URL রিটার্ন করা
 	global.SendSuccess(c, http.StatusOK, "Profile image updated successfully", gin.H{
 		"avatarUrl": newAvatarURL,
 	})

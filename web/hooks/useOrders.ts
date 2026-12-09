@@ -4,10 +4,20 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 
 import { Order, PaymentMethod } from "@/types/payment.types";
+import { CartSummary } from "@/types/checkout.types";
 import api from "@/lib/api";
+import { useRealtimeStatus } from "@/providers/RealtimeProvider";
 
 const ONE_HOUR_MS = 60 * 60 * 1000;
 const MAX_ONLINE_PAYMENT_INR = 500000;
+
+const EMPTY_CART_SUMMARY: CartSummary = {
+  items: [],
+  totalItems: 0,
+  originalTotal: 0,
+  totalDiscount: 0,
+  finalTotal: 0,
+};
 
 function isAwaitingRecentOnlinePayment(
   order: Order,
@@ -91,10 +101,15 @@ export function usePlaceOrder() {
       const { data } = await api.post("/orders/checkout", payload);
       return (data?.data?.order ?? data?.data ?? data) as Order;
     },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["cart"] });
-      queryClient.invalidateQueries({ queryKey: ["orders"] });
-      queryClient.invalidateQueries({ queryKey: ["products"] });
+    onSuccess: (newOrder) => {
+      // আপনার useCart() হুক ["cart"] কী-তে CartSummary অবজেক্ট রাখে
+      queryClient.setQueryData<CartSummary>(["cart"], EMPTY_CART_SUMMARY);
+
+      if (newOrder?.id) {
+        queryClient.setQueryData<Order[]>(["orders"], (old = []) =>
+          old.some((o) => o.id === newOrder.id) ? old : [newOrder, ...old],
+        );
+      }
     },
   });
 }
@@ -120,22 +135,33 @@ export function useVerifyRazorpayPayment() {
       return data?.data ?? data;
     },
     onSuccess: (_data, variables) => {
-      queryClient.invalidateQueries({ queryKey: ["orders"] });
-      queryClient.invalidateQueries({
-        queryKey: ["order", variables.order_id],
-      });
+      // ইন-প্লেস ক্যাশ আপডেট (কোনো GET রিকোয়েস্ট ছাড়াই)
+      queryClient.setQueryData<Order[]>(["orders"], (old = []) =>
+        old.map((o) =>
+          o.id === variables.order_id
+            ? { ...o, payment_status: "paid", status: "confirmed" }
+            : o,
+        ),
+      );
+      queryClient.setQueryData<Order>(["order", variables.order_id], (old) =>
+        old ? { ...old, payment_status: "paid", status: "confirmed" } : old,
+      );
     },
   });
 }
 
 export function useMyOrders() {
+  const { isConnected } = useRealtimeStatus();
+
   return useQuery({
     queryKey: ["orders"],
     queryFn: async () => {
       const { data } = await api.get("/orders");
       return (data?.data?.orders ?? data?.data ?? []) as Order[];
     },
+    // SSE কানেক্টেড থাকলে পোলিং বন্ধ; শুধু SSE ডিসকানেক্টেড থাকলে ফলব্যাক হিসেবে পোলিং চলবে
     refetchInterval: (query) => {
+      if (isConnected) return false;
       const orders = query.state.data ?? [];
       const now = Date.now();
       return orders.some((order) => isAwaitingRecentOnlinePayment(order, now))
@@ -146,6 +172,8 @@ export function useMyOrders() {
 }
 
 export function useOrderDetails(orderId?: string | null) {
+  const { isConnected } = useRealtimeStatus();
+
   return useQuery({
     queryKey: ["order", orderId],
     enabled: Boolean(orderId),
@@ -154,6 +182,7 @@ export function useOrderDetails(orderId?: string | null) {
       return (data?.data?.order ?? data?.data ?? data) as Order;
     },
     refetchInterval: (query) => {
+      if (isConnected) return false;
       const order = query.state.data;
       if (!order) return false;
       return isAwaitingRecentOnlinePayment(order) ? 5000 : false;
@@ -175,14 +204,31 @@ export function useCancelOrder() {
       );
       return data;
     },
-    onSuccess: (_data, input) => {
+    onMutate: async (input) => {
       const orderId = typeof input === "string" ? input : input.orderId;
-      toast.success("Order cancelled and stock restored");
-      queryClient.invalidateQueries({ queryKey: ["orders"] });
-      queryClient.invalidateQueries({ queryKey: ["order", orderId] });
-      queryClient.invalidateQueries({ queryKey: ["products"] });
+      await queryClient.cancelQueries({ queryKey: ["orders"] });
+      await queryClient.cancelQueries({ queryKey: ["order", orderId] });
+
+      const prevOrders = queryClient.getQueryData<Order[]>(["orders"]);
+      const prevOrder = queryClient.getQueryData<Order>(["order", orderId]);
+
+      queryClient.setQueryData<Order[]>(["orders"], (old = []) =>
+        old.map((o) => (o.id === orderId ? { ...o, status: "cancelled" } : o)),
+      );
+      queryClient.setQueryData<Order>(["order", orderId], (old) =>
+        old ? { ...old, status: "cancelled" } : old,
+      );
+
+      return { prevOrders, prevOrder, orderId };
     },
-    onError: (err: unknown) => {
+    onSuccess: () => {
+      toast.success("Order cancelled and stock restored");
+    },
+    onError: (err: unknown, _input, ctx) => {
+      if (ctx?.prevOrders) queryClient.setQueryData(["orders"], ctx.prevOrders);
+      if (ctx?.prevOrder) {
+        queryClient.setQueryData(["order", ctx.orderId], ctx.prevOrder);
+      }
       const message =
         (err as { response?: { data?: { message?: string } } })?.response?.data
           ?.message ?? "Failed to cancel order";
@@ -241,23 +287,29 @@ export function useRetryRazorpayPayment() {
                 razorpay_signature: response.razorpay_signature,
               });
               toast.success("Payment verified! Order confirmed.");
-              queryClient.invalidateQueries({ queryKey: ["orders"] });
-              queryClient.invalidateQueries({ queryKey: ["order", order.id] });
+              queryClient.setQueryData<Order[]>(["orders"], (old = []) =>
+                old.map((o) =>
+                  o.id === order.id
+                    ? { ...o, payment_status: "paid", status: "confirmed" }
+                    : o,
+                ),
+              );
+              queryClient.setQueryData<Order>(["order", order.id], (old) =>
+                old
+                  ? { ...old, payment_status: "paid", status: "confirmed" }
+                  : old,
+              );
               resolve();
             } catch (verifyErr) {
               toast.error(
                 "Payment captured, syncing status via webhook shortly...",
               );
-              queryClient.invalidateQueries({ queryKey: ["orders"] });
-              queryClient.invalidateQueries({ queryKey: ["order", order.id] });
               reject(verifyErr);
             }
           },
           modal: {
             ondismiss: () => {
               toast.info("Payment window closed. You can retry anytime.");
-              queryClient.invalidateQueries({ queryKey: ["orders"] });
-              queryClient.invalidateQueries({ queryKey: ["order", order.id] });
               resolve();
             },
           },

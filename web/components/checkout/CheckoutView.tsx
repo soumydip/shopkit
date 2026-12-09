@@ -134,7 +134,19 @@ export function CheckoutView() {
     );
   }
 
+  // রিয়েল-টাইম স্টক যাচাই: চেকআউট চলাকালীন অন্য কেউ কিনে নিলে সাথে সাথে ব্লক করবে
+  const hasUnavailableItems =
+    !orderCompleted &&
+    items.some((item) => item.stock <= 0 || item.quantity > item.stock);
+
   const onSubmit = async (values: CheckoutFormValues) => {
+    if (hasUnavailableItems) {
+      toast.error(
+        "Some items in your cart are no longer available in the requested quantity.",
+      );
+      return;
+    }
+
     try {
       const orderRes = await placeOrder({
         shipping_address: values,
@@ -253,6 +265,27 @@ export function CheckoutView() {
           </h1>
         </div>
       </div>
+
+      {/* রিয়েল-টাইম Out of Stock সতর্কবার্তা ব্যানার */}
+      {hasUnavailableItems && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-destructive/40 bg-destructive/10 px-4 py-3 text-sm text-destructive">
+          <div className="flex items-center gap-2.5 font-medium">
+            <AlertCircle className="h-4 w-4 shrink-0" />
+            <span>
+              One or more items just went out of stock or exceed available
+              quantity. Update your cart to place this order.
+            </span>
+          </div>
+          <Button
+            type="button"
+            variant="destructive"
+            size="sm"
+            onClick={() => router.push("/cart")}
+          >
+            Update Cart
+          </Button>
+        </div>
+      )}
 
       <form
         onSubmit={handleSubmit(onSubmit)}
@@ -468,6 +501,7 @@ export function CheckoutView() {
           </Card>
         </div>
 
+        {/* Right Column: Order Summary */}
         <Card className="lg:sticky lg:top-24 lg:col-span-4">
           <CardHeader className="pb-3">
             <CardTitle className="text-base uppercase tracking-wider text-muted-foreground">
@@ -485,25 +519,64 @@ export function CheckoutView() {
                     ? item.discount_price
                     : item.price;
 
+                const isOutOfStock = !orderCompleted && item.stock <= 0;
+                const exceedsStock =
+                  !orderCompleted &&
+                  !isOutOfStock &&
+                  item.quantity > item.stock;
+
                 return (
                   <div
                     key={item.id}
-                    className="flex items-center justify-between gap-3 text-sm"
+                    className={cn(
+                      "flex items-center justify-between gap-3 rounded-lg p-1.5 text-sm transition-colors",
+                      isOutOfStock &&
+                        "border border-destructive/40 bg-destructive/5",
+                      exceedsStock &&
+                        "border border-amber-500/40 bg-amber-500/5",
+                    )}
                   >
                     <div className="flex items-center gap-2.5 overflow-hidden">
                       <img
                         src={item.image}
                         alt={item.name}
-                        className="h-10 w-10 shrink-0 rounded border object-cover"
+                        className={cn(
+                          "h-10 w-10 shrink-0 rounded border object-cover",
+                          isOutOfStock && "opacity-50 grayscale",
+                        )}
                       />
                       <div className="truncate">
-                        <p className="truncate font-medium">{item.name}</p>
-                        <p className="text-xs text-muted-foreground">
-                          Qty: {item.quantity}
+                        <p
+                          className={cn(
+                            "truncate font-medium",
+                            isOutOfStock && "text-muted-foreground",
+                          )}
+                        >
+                          {item.name}
                         </p>
+                        <div className="flex items-center gap-2">
+                          <p className="text-xs text-muted-foreground">
+                            Qty: {item.quantity}
+                          </p>
+                          {isOutOfStock && (
+                            <span className="text-[11px] font-semibold text-destructive">
+                              • Out of Stock
+                            </span>
+                          )}
+                          {exceedsStock && (
+                            <span className="text-[11px] font-semibold text-amber-600">
+                              • Only {item.stock} left
+                            </span>
+                          )}
+                        </div>
                       </div>
                     </div>
-                    <span className="shrink-0 font-semibold">
+                    <span
+                      className={cn(
+                        "shrink-0 font-semibold",
+                        isOutOfStock && "text-muted-foreground line-through",
+                      )}
+                    >
                       ₹{(unitPrice * item.quantity).toLocaleString("en-IN")}
                     </span>
                   </div>
@@ -545,14 +618,16 @@ export function CheckoutView() {
               type="submit"
               size="lg"
               className="w-full gap-2 font-semibold"
-              disabled={isSubmitting}
+              disabled={isSubmitting || hasUnavailableItems}
             >
               <Lock className="h-4 w-4" />
-              {isSubmitting
-                ? "Processing..."
-                : activePaymentMethod === "razorpay"
-                  ? `Pay ₹${cart?.finalTotal.toLocaleString("en-IN")}`
-                  : "Place COD Order"}
+              {hasUnavailableItems
+                ? "Item Out of Stock"
+                : isSubmitting
+                  ? "Processing..."
+                  : activePaymentMethod === "razorpay"
+                    ? `Pay ₹${cart?.finalTotal.toLocaleString("en-IN")}`
+                    : "Place COD Order"}
             </Button>
 
             <p className="flex items-center justify-center gap-1.5 text-center text-xs text-muted-foreground">

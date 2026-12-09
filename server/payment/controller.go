@@ -2,6 +2,7 @@ package payment
 
 import (
 	"Shopkit/global"
+	"Shopkit/realtime"
 	"errors"
 	"fmt"
 	"io"
@@ -13,10 +14,14 @@ import (
 
 type PaymentController struct {
 	service *PaymentService
+	sseHub  *realtime.Hub
 }
 
-func NewPaymentController(service *PaymentService) *PaymentController {
-	return &PaymentController{service: service}
+func NewPaymentController(service *PaymentService, sseHub *realtime.Hub) *PaymentController {
+	return &PaymentController{
+		service: service,
+		sseHub:  sseHub,
+	}
 }
 
 func getUserID(c *gin.Context) (uuid.UUID, bool) {
@@ -102,8 +107,33 @@ func (ctrl *PaymentController) VerifyPayment(c *gin.Context) {
 		return
 	}
 
+	if ctrl.sseHub != nil {
+		payload := gin.H{
+			"payment_status": "paid",
+			"order_status":   "confirmed",
+			"data":           res,
+		}
+
+		// ১. Customer-এর সব ওপেন ট্যাবে পেমেন্ট কনফার্মেশন পাঠান
+		ctrl.sseHub.Publish(realtime.Message{
+			Scope:   realtime.ScopeUser,
+			UserID:  userID,
+			Type:    "payment.verified",
+			Payload: payload,
+		})
+
+		// ২. Admin Console-এ লাইভ পেমেন্ট ও অর্ডার আপডেট পাঠান
+		ctrl.sseHub.Publish(realtime.Message{
+			Scope:   realtime.ScopeRole,
+			Role:    "admin",
+			Type:    "payment.verified",
+			Payload: payload,
+		})
+	}
+
 	global.SendSuccess(c, http.StatusOK, "Payment verified and order confirmed", res)
 }
+
 func (ctrl *PaymentController) Webhook(c *gin.Context) {
 	signature := c.GetHeader("X-Razorpay-Signature")
 	if signature == "" {
@@ -121,6 +151,19 @@ func (ctrl *PaymentController) Webhook(c *gin.Context) {
 	if err := ctrl.service.HandleWebhook(c.Request.Context(), rawBody, signature, eventID); err != nil {
 		handlePaymentError(c, err)
 		return
+	}
+
+	// Razorpay Webhook সফল হলে Admin ড্যাশবোর্ড রিফ্রেশ করার সিগন্যাল
+	if ctrl.sseHub != nil {
+		ctrl.sseHub.Publish(realtime.Message{
+			Scope: realtime.ScopeRole,
+			Role:  "admin",
+			Type:  "payment.verified",
+			Payload: gin.H{
+				"source":   "webhook",
+				"event_id": eventID,
+			},
+		})
 	}
 
 	global.SendSuccess(c, http.StatusOK, "Webhook processed", nil)

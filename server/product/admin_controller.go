@@ -2,6 +2,7 @@ package product
 
 import (
 	"Shopkit/global"
+	"Shopkit/realtime"
 	"errors"
 	"net/http"
 	"uuid"
@@ -64,6 +65,17 @@ func (ctrl *ProductController) CreateCategory(c *gin.Context) {
 		return
 	}
 
+	if ctrl.sseHub != nil && cat != nil {
+		ctrl.sseHub.Publish(realtime.Message{
+			Scope: realtime.ScopeBroadcast,
+			Type:  "category.updated",
+			Payload: gin.H{
+				"action":      "created",
+				"category_id": cat.ID,
+			},
+		})
+	}
+
 	global.SendSuccess(c, http.StatusCreated, "Category created successfully", cat)
 }
 
@@ -90,6 +102,17 @@ func (ctrl *ProductController) UpdateCategory(c *gin.Context) {
 		return
 	}
 
+	if ctrl.sseHub != nil && cat != nil {
+		ctrl.sseHub.Publish(realtime.Message{
+			Scope: realtime.ScopeBroadcast,
+			Type:  "category.updated",
+			Payload: gin.H{
+				"action":      "updated",
+				"category_id": cat.ID,
+			},
+		})
+	}
+
 	global.SendSuccess(c, http.StatusOK, "Category updated successfully", cat)
 }
 
@@ -103,6 +126,17 @@ func (ctrl *ProductController) DeleteCategory(c *gin.Context) {
 	if err := ctrl.service.DeleteCategory(c.Request.Context(), id); err != nil {
 		handleServiceError(c, err)
 		return
+	}
+
+	if ctrl.sseHub != nil {
+		ctrl.sseHub.Publish(realtime.Message{
+			Scope: realtime.ScopeBroadcast,
+			Type:  "category.updated",
+			Payload: gin.H{
+				"action":      "deleted",
+				"category_id": id,
+			},
+		})
 	}
 
 	global.SendSuccess(c, http.StatusOK, "Category deleted successfully", nil)
@@ -129,6 +163,17 @@ func (ctrl *ProductController) CreateProduct(c *gin.Context) {
 	if err != nil {
 		handleServiceError(c, err)
 		return
+	}
+
+	if ctrl.sseHub != nil && prod != nil {
+		ctrl.sseHub.Publish(realtime.Message{
+			Scope: realtime.ScopeBroadcast,
+			Type:  "product.updated",
+			Payload: gin.H{
+				"action":     "created",
+				"product_id": prod.ID,
+			},
+		})
 	}
 
 	global.SendSuccess(c, http.StatusCreated, "Product created successfully", prod)
@@ -163,6 +208,17 @@ func (ctrl *ProductController) UpdateProduct(c *gin.Context) {
 		return
 	}
 
+	if ctrl.sseHub != nil && prod != nil {
+		ctrl.sseHub.Publish(realtime.Message{
+			Scope: realtime.ScopeBroadcast,
+			Type:  "product.updated",
+			Payload: gin.H{
+				"action":     "updated",
+				"product_id": prod.ID,
+			},
+		})
+	}
+
 	global.SendSuccess(c, http.StatusOK, "Product updated successfully", prod)
 }
 
@@ -182,6 +238,17 @@ func (ctrl *ProductController) DeleteProduct(c *gin.Context) {
 	if err := ctrl.service.DeleteProduct(c.Request.Context(), productID, userID, userRole); err != nil {
 		handleServiceError(c, err)
 		return
+	}
+
+	if ctrl.sseHub != nil {
+		ctrl.sseHub.Publish(realtime.Message{
+			Scope: realtime.ScopeBroadcast,
+			Type:  "product.updated",
+			Payload: gin.H{
+				"action":     "deleted",
+				"product_id": productID,
+			},
+		})
 	}
 
 	global.SendSuccess(c, http.StatusOK, "Product deleted successfully", nil)

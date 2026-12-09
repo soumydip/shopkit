@@ -494,6 +494,8 @@ func (s *AuthService) UpdateUserAvatarURL(ctx context.Context, userID uuid.UUID,
 	}
 	return nil
 }
+
+
 func (s *AuthService) UpdateUserEmail(ctx context.Context, userID uuid.UUID, newEmail string) error {
 	query := `
 		UPDATE users

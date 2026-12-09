@@ -119,13 +119,11 @@ func (s *AuthService) createSession(
 	return accessToken, rawRefreshToken, nil
 }
 
-// RefreshAccessToken (Concurrency Safe with 15s Grace Period + Token Rotation)
 func (s *AuthService) RefreshAccessToken(ctx context.Context, rawRefreshToken string) (string, *CachedSession, error) {
 	oldTokenHash := hashRefreshToken(rawRefreshToken)
 	oldRedisKey := "refresh_token:" + oldTokenHash
 	graceKey := "refresh_grace:" + oldTokenHash
 
-	// ১. প্রথমেই চেক করা: প্যারালাল অন্য কোনো রিকোয়েস্ট কি ইতিমধ্যেই এই টোকেনটি রোটেট করেছে?
 	if graceVal, err := s.rdb.Get(ctx, graceKey).Result(); err == nil {
 		var graceData GracePeriodPayload
 		if jsonErr := json.Unmarshal([]byte(graceVal), &graceData); jsonErr == nil {
@@ -138,11 +136,9 @@ func (s *AuthService) RefreshAccessToken(ctx context.Context, rawRefreshToken st
 		}
 	}
 
-	// ২. একসাথে একাধিক রিকোয়েস্ট এলে যেন শুধু একটি রিকোয়েস্ট DB রোটেট করে (Short Mutex Lock)
 	lockKey := "refresh_lock:" + oldTokenHash
 	acquired, _ := s.rdb.SetNX(ctx, lockKey, "1", 5*time.Second).Result()
 	if !acquired {
-		// অন্য রিকোয়েস্টটি রোটেট শেষ করা পর্যন্ত সামান্য অপেক্ষা (150ms) করে graceKey পড়া
 		time.Sleep(150 * time.Millisecond)
 		if graceVal, err := s.rdb.Get(ctx, graceKey).Result(); err == nil {
 			var graceData GracePeriodPayload
@@ -162,7 +158,6 @@ func (s *AuthService) RefreshAccessToken(ctx context.Context, rawRefreshToken st
 	var sessionData CachedSession
 	var expiresAt time.Time
 
-	// ৩. Redis বা DB থেকে সেশন ভ্যালিডেট করা
 	val, err := s.rdb.Get(ctx, oldRedisKey).Result()
 	if err == nil {
 		if jsonErr := json.Unmarshal([]byte(val), &sessionData); jsonErr == nil {
@@ -184,7 +179,6 @@ func (s *AuthService) RefreshAccessToken(ctx context.Context, rawRefreshToken st
 		return "", nil, err
 	}
 
-	// Redis miss হলে DB থেকে সেশন আনা
 	if sessionData.SessionID == uuid.Nil() {
 		query := `
 			SELECT s.id, s.user_id, s.expires_at, u.role
@@ -204,7 +198,6 @@ func (s *AuthService) RefreshAccessToken(ctx context.Context, rawRefreshToken st
 		}
 	}
 
-	// ৪. নতুন Refresh Token এবং Access Token তৈরি (Rotation)
 	newRawRefresh, newTokenHash, err := generateRefreshToken()
 	if err != nil {
 		return "", nil, fmt.Errorf("failed to rotate refresh token: %w", err)
@@ -215,7 +208,6 @@ func (s *AuthService) RefreshAccessToken(ctx context.Context, rawRefreshToken st
 		return "", nil, err
 	}
 
-	// ৫. PostgreSQL-এ নতুন refresh_token_hash আপডেট করা
 	cmdTag, err := s.db.Exec(ctx,
 		`UPDATE sessions SET refresh_token_hash = $1 WHERE id = $2 AND refresh_token_hash = $3 AND is_revoked = FALSE`,
 		newTokenHash, sessionData.SessionID, oldTokenHash,
@@ -224,7 +216,6 @@ func (s *AuthService) RefreshAccessToken(ctx context.Context, rawRefreshToken st
 		return "", nil, errors.New("Session already rotated or revoked")
 	}
 
-	// ৬. Redis-এ নতুন সেশন সেট করা + পুরনো টোকেনের জন্য ১৫ সেকেন্ডের Grace Period রাখা
 	sessionData.NewRefreshToken = newRawRefresh
 	remainingTTL := time.Until(expiresAt)
 

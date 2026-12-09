@@ -2,6 +2,7 @@ package users
 
 import (
 	"Shopkit/global"
+	"Shopkit/realtime"
 	"errors"
 	"uuid"
 
@@ -10,10 +11,14 @@ import (
 
 type UserController struct {
 	service *UserManagementService
+	sseHub  *realtime.Hub
 }
 
-func NewUserController(service *UserManagementService) *UserController {
-	return &UserController{service: service}
+func NewUserController(service *UserManagementService, sseHub *realtime.Hub) *UserController {
+	return &UserController{
+		service: service,
+		sseHub:  sseHub,
+	}
 }
 
 func parseUserID(c *gin.Context) (uuid.UUID, bool) {
@@ -89,6 +94,31 @@ func (ctrl *UserController) BlockUser(c *gin.Context) {
 		sendServiceError(c, err, "Failed to update block status")
 		return
 	}
+
+	if ctrl.sseHub != nil {
+		// ১. যদি ইউজারকে ব্লক করা হয়, তার ওপেন ব্রাউজার ট্যাবে সাথে সাথে সতর্কবার্তা/লগআউট সিগন্যাল পাঠান
+		if *req.IsBlocked {
+			ctrl.sseHub.Publish(realtime.Message{
+				Scope:   realtime.ScopeUser,
+				UserID:  id,
+				Type:    "account.blocked",
+				Payload: gin.H{"user_id": id, "is_blocked": true},
+			})
+		}
+
+		// ২. সব Admin কনসোলে ইউজার লিস্ট রিফ্রেশ করুন
+		ctrl.sseHub.Publish(realtime.Message{
+			Scope: realtime.ScopeRole,
+			Role:  "admin",
+			Type:  "admin.user_updated",
+			Payload: gin.H{
+				"action":     "block_updated",
+				"user_id":    id,
+				"is_blocked": *req.IsBlocked,
+			},
+		})
+	}
+
 	if *req.IsBlocked {
 		global.SendSuccess(c, 200, "User blocked successfully", nil)
 		return
@@ -120,6 +150,22 @@ func (ctrl *UserController) LockUser(c *gin.Context) {
 		sendServiceError(c, err, "Failed to lock user")
 		return
 	}
+
+	if ctrl.sseHub != nil {
+		ctrl.sseHub.Publish(realtime.Message{
+			Scope:   realtime.ScopeUser,
+			UserID:  id,
+			Type:    "account.locked",
+			Payload: gin.H{"user_id": id, "until": req.Until},
+		})
+		ctrl.sseHub.Publish(realtime.Message{
+			Scope:   realtime.ScopeRole,
+			Role:    "admin",
+			Type:    "admin.user_updated",
+			Payload: gin.H{"action": "locked", "user_id": id, "until": req.Until},
+		})
+	}
+
 	global.SendSuccess(c, 200, "User locked successfully", nil)
 }
 
@@ -133,6 +179,16 @@ func (ctrl *UserController) UnlockUser(c *gin.Context) {
 		sendServiceError(c, err, "Failed to unlock user")
 		return
 	}
+
+	if ctrl.sseHub != nil {
+		ctrl.sseHub.Publish(realtime.Message{
+			Scope:   realtime.ScopeRole,
+			Role:    "admin",
+			Type:    "admin.user_updated",
+			Payload: gin.H{"action": "unlocked", "user_id": id},
+		})
+	}
+
 	global.SendSuccess(c, 200, "User unlocked successfully", nil)
 }
 
@@ -160,5 +216,22 @@ func (ctrl *UserController) UpdateRole(c *gin.Context) {
 		sendServiceError(c, err, "Failed to update role")
 		return
 	}
+
+	if ctrl.sseHub != nil {
+		ctrl.sseHub.Publish(realtime.Message{
+			Scope:   realtime.ScopeUser,
+			UserID:  id,
+			Type:    "role.updated",
+			Payload: gin.H{"user_id": id, "role": req.Role},
+		})
+		ctrl.sseHub.Publish(realtime.Message{
+			Scope:   realtime.ScopeRole,
+			Role:    "admin",
+			Type:    "admin.user_updated",
+			Payload: gin.H{"action": "role_updated", "user_id": id, "role": req.Role},
+		})
+
+	}
+
 	global.SendSuccess(c, 200, "Role updated successfully", nil)
 }

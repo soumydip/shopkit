@@ -9,6 +9,7 @@ import (
 	"Shopkit/order"
 	"Shopkit/payment"
 	"Shopkit/product"
+	"Shopkit/realtime"
 	"Shopkit/users"
 	"context"
 	"errors"
@@ -75,6 +76,8 @@ func main() {
 
 	bgWorker := global.NewBackgroundWorker(redisClient, cldService)
 	bgWorker.Start(ctx, 3)
+	// realtime SSE Hub initialization
+	sseHub := realtime.NewHub()
 
 	// Services initialization
 	svcs := &Services{
@@ -106,20 +109,20 @@ func main() {
 
 	authCtrl := auth.NewAuthController(svcs.Auth, svcs.Notification, googleService, frontendURL)
 	notificationCtrl := notification.NewOTPController(svcs.Notification, svcs.Auth)
-	productCtrl := product.NewProductController(svcs.Product)
+	productCtrl := product.NewProductController(svcs.Product, sseHub)
 	uploadCtrl := product.NewUploadController(cldService, bgWorker.EnqueueImageDelete)
 	cartService := cart.NewCartService(pgPool, redisClient)
 	cartCtrl := cart.NewCartController(cartService)
 
 	orderService := order.NewOrderService(pgPool, redisClient)
 	orderService.StartExpiredOrderWorker(ctx)
-	orderCtrl := order.NewOrderController(orderService)
+	orderCtrl := order.NewOrderController(orderService, sseHub)
 
 	paymentService := payment.NewPaymentService(pgPool)
-	paymentCtrl := payment.NewPaymentController(paymentService)
+	paymentCtrl := payment.NewPaymentController(paymentService, sseHub)
 
 	adminUserSrvices := users.NewUserManagementService(pgPool, redisClient)
-	AdminUserCtrl := users.NewUserController(adminUserSrvices)
+	AdminUserCtrl := users.NewUserController(adminUserSrvices, sseHub)
 
 	r := gin.New()
 	r.Use(gin.Logger(), gin.Recovery())
@@ -147,13 +150,15 @@ func main() {
 	{
 		auth.RegisterAuthRoutes(v1, authCtrl, svcs.Auth)
 		notification.RegisterNotificationRoutes(v1, notificationCtrl, svcs.Notification, svcs.Auth)
-
 		product.RegisterProductRoutes(v1, svcs.Auth, productCtrl, uploadCtrl)
 		cart.RegisterCartRoutes(v1, svcs.Auth, cartCtrl)
 		order.RegisterOrderRoutes(v1, svcs.Auth, orderCtrl)
 		payment.RegisterRoutes(v1, svcs.Auth, paymentCtrl)
 		users.RegisterUserManagementRoutes(v1, svcs.Auth, AdminUserCtrl)
 	}
+
+	// realtime SSE Routes
+	v1.GET("/events/stream", global.AuthMiddleware(svcs.Auth), sseHub.StreamHandler)
 
 	// 404 handler
 	r.NoRoute(func(c *gin.Context) {

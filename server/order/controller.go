@@ -2,11 +2,13 @@ package order
 
 import (
 	"Shopkit/global"
+	"Shopkit/realtime"
 	"errors"
 	"fmt"
 	"math"
 	"net/http"
 	"strconv"
+	"strings"
 	"uuid"
 
 	"github.com/gin-gonic/gin"
@@ -14,10 +16,35 @@ import (
 
 type OrderController struct {
 	service *OrderService
+	sseHub  *realtime.Hub
 }
 
-func NewOrderController(service *OrderService) *OrderController {
-	return &OrderController{service: service}
+func NewOrderController(service *OrderService, sseHub *realtime.Hub) *OrderController {
+	return &OrderController{service: service, sseHub: sseHub}
+}
+
+type stockDelta struct {
+	ProductID uuid.UUID `json:"product_id"`
+	Quantity  int       `json:"quantity"`
+}
+
+// buildStockDeltas safely extracts non-nil product IDs and positive quantities from order items
+func buildStockDeltas(items []OrderItem) []stockDelta {
+	if len(items) == 0 {
+		return nil
+	}
+	deltas := make([]stockDelta, 0, len(items))
+	for _, item := range items {
+		// Edge case: skip deleted products where ProductID pointer is nil or quantity <= 0
+		if item.ProductID == nil || *item.ProductID == uuid.Nil() || item.Quantity <= 0 {
+			continue
+		}
+		deltas = append(deltas, stockDelta{
+			ProductID: *item.ProductID,
+			Quantity:  item.Quantity,
+		})
+	}
+	return deltas
 }
 
 func getUserID(c *gin.Context) (uuid.UUID, bool) {
@@ -83,11 +110,47 @@ func (ctrl *OrderController) Checkout(c *gin.Context) {
 
 	ord, err := ctrl.service.Checkout(c.Request.Context(), userID, req)
 	if err != nil {
-		
 		handleOrderError(c, err)
 		return
 	}
-	fmt.Println("Order placed successfully:", ord)
+
+	if ctrl.sseHub != nil && ord != nil {
+		// 1. Notify Admins about new order
+		ctrl.sseHub.Publish(realtime.Message{
+			Scope: realtime.ScopeRole,
+			Role:  "admin",
+			Type:  "admin.order_created",
+			Payload: gin.H{
+				"order_id":     ord.ID,
+				"order_number": ord.OrderNumber,
+				"total_amount": ord.TotalAmount,
+			},
+		})
+
+		// 2. Broadcast stock decrement to all connected users
+		if stockChanges := buildStockDeltas(ord.Items); len(stockChanges) > 0 {
+			ctrl.sseHub.Publish(realtime.Message{
+				Scope: realtime.ScopeBroadcast,
+				Type:  "stock.updated",
+				Payload: gin.H{
+					"action": "decrement",
+					"items":  stockChanges,
+				},
+			})
+		}
+
+		// 3. Notify the Customer who placed the order
+		ctrl.sseHub.Publish(realtime.Message{
+			Scope:  realtime.ScopeUser,
+			UserID: userID,
+			Type:   "order.created",
+			Payload: gin.H{
+				"order_id":     ord.ID,
+				"order_number": ord.OrderNumber,
+			},
+		})
+	}
+
 	global.SendSuccess(c, http.StatusCreated, "Order placed successfully", ord)
 }
 
@@ -166,6 +229,40 @@ func (ctrl *OrderController) CancelOrder(c *gin.Context) {
 		return
 	}
 
+	if ctrl.sseHub != nil && ord != nil {
+		statusPayload := gin.H{
+			"order_id":     ord.ID,
+			"order_number": ord.OrderNumber,
+			"status":       "cancelled",
+		}
+
+		// 1. Update Customer & Admin UI
+		ctrl.sseHub.Publish(realtime.Message{
+			Scope:   realtime.ScopeUser,
+			UserID:  userID,
+			Type:    "order.updated",
+			Payload: statusPayload,
+		})
+		ctrl.sseHub.Publish(realtime.Message{
+			Scope:   realtime.ScopeRole,
+			Role:    "admin",
+			Type:    "order.updated",
+			Payload: statusPayload,
+		})
+
+		// 2. Broadcast stock increment (restored inventory) to all users
+		if restoredItems := buildStockDeltas(ord.Items); len(restoredItems) > 0 {
+			ctrl.sseHub.Publish(realtime.Message{
+				Scope: realtime.ScopeBroadcast,
+				Type:  "stock.updated",
+				Payload: gin.H{
+					"action": "increment",
+					"items":  restoredItems,
+				},
+			})
+		}
+	}
+
 	global.SendSuccess(c, http.StatusOK, "Order cancelled successfully", ord)
 }
 
@@ -224,6 +321,47 @@ func (ctrl *OrderController) AdminUpdateOrderStatus(c *gin.Context) {
 	if err != nil {
 		handleOrderError(c, err)
 		return
+	}
+
+	if ctrl.sseHub != nil && ord != nil {
+		newStatus := strings.ToLower(strings.TrimSpace(string(ord.Status)))
+		statusPayload := gin.H{
+			"order_id":     ord.ID,
+			"order_number": ord.OrderNumber,
+			"status":       newStatus,
+		}
+
+		// 1. Notify the Customer of the status change (confirmed, shipped, delivered, cancelled)
+		if ord.UserID != uuid.Nil() {
+			ctrl.sseHub.Publish(realtime.Message{
+				Scope:   realtime.ScopeUser,
+				UserID:  ord.UserID,
+				Type:    "order.updated",
+				Payload: statusPayload,
+			})
+		}
+
+		// 2. Sync across other open Admin tabs
+		ctrl.sseHub.Publish(realtime.Message{
+			Scope:   realtime.ScopeRole,
+			Role:    "admin",
+			Type:    "order.updated",
+			Payload: statusPayload,
+		})
+
+		// 3. Edge case: If admin cancelled the order, broadcast restored stock to all users
+		if newStatus == "cancelled" {
+			if restoredItems := buildStockDeltas(ord.Items); len(restoredItems) > 0 {
+				ctrl.sseHub.Publish(realtime.Message{
+					Scope: realtime.ScopeBroadcast,
+					Type:  "stock.updated",
+					Payload: gin.H{
+						"action": "increment",
+						"items":  restoredItems,
+					},
+				})
+			}
+		}
 	}
 
 	global.SendSuccess(c, http.StatusOK, "Order status updated successfully", ord)

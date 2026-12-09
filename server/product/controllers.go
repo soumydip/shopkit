@@ -2,6 +2,7 @@ package product
 
 import (
 	"Shopkit/global"
+	"Shopkit/realtime"
 	"errors"
 	"net/http"
 	"strings"
@@ -12,10 +13,14 @@ import (
 
 type ProductController struct {
 	service *ProductService
+	sseHub  *realtime.Hub
 }
 
-func NewProductController(service *ProductService) *ProductController {
-	return &ProductController{service: service}
+func NewProductController(service *ProductService, sseHub *realtime.Hub) *ProductController {
+	return &ProductController{
+		service: service,
+		sseHub:  sseHub,
+	}
 }
 
 func (ctrl *ProductController) ListCategories(c *gin.Context) {
@@ -27,6 +32,7 @@ func (ctrl *ProductController) ListCategories(c *gin.Context) {
 
 	global.SendSuccess(c, http.StatusOK, "Categories fetched successfully", categories)
 }
+
 func (ctrl *ProductController) ListProducts(c *gin.Context) {
 	var filter ProductFilterQuery
 	if err := c.ShouldBindQuery(&filter); err != nil {
@@ -55,6 +61,7 @@ func (ctrl *ProductController) ListProducts(c *gin.Context) {
 		},
 	})
 }
+
 func (ctrl *ProductController) GetProductDetails(c *gin.Context) {
 	identifier := c.Param("id")
 

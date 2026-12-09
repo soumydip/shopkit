@@ -5,6 +5,18 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Toaster } from "@/components/ui/sonner";
 import { setForbiddenHandler } from "@/lib/api";
 import { ReactQueryDevtools } from "@tanstack/react-query-devtools";
+import { RealtimeProvider } from "./RealtimeProvider";
+import { useAuthStore } from "@/store/auth.store";
+
+function RealtimeBridge({ children }: { children: React.ReactNode }) {
+  const { user, logout } = useAuthStore();
+  return (
+    <RealtimeProvider isAuthenticated={!!user} onForceLogout={logout}>
+      {children}
+    </RealtimeProvider>
+  );
+}
+
 export default function Providers({ children }: { children: ReactNode }) {
   const [client] = useState(
     () =>
@@ -24,7 +36,7 @@ export default function Providers({ children }: { children: ReactNode }) {
 
   return (
     <QueryClientProvider client={client}>
-      {children}
+      <RealtimeBridge>{children}</RealtimeBridge>
       <Toaster richColors position="top-right" />
       <ReactQueryDevtools initialIsOpen={false} />
     </QueryClientProvider>

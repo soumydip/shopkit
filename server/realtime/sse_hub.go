@@ -190,3 +190,12 @@ func (h *Hub) StreamHandler(c *gin.Context) {
 	}
 }
 
+
+func (h *Hub) PublishUserEvent(userID uuid.UUID, eventType string, payload any) {
+	h.Publish(Message{
+		Scope:   ScopeUser,
+		UserID:  userID,
+		Type:    eventType,
+		Payload: payload,
+	})
+}

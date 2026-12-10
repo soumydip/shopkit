@@ -97,7 +97,6 @@ export function useRealtimeEvents({
       setIsConnected(true);
     });
 
-    // ১. ইনস্ট্যান্ট স্টক আপডেট (নীরবে ক্যাশ আপডেট হবে, কোনো টোস্ট ছাড়া)
     es.addEventListener("stock.updated", (e) => {
       const parsed = safeParse(e);
       const { action, items } = parsed?.payload ?? {};
@@ -151,7 +150,6 @@ export function useRealtimeEvents({
       });
     });
 
-    // ২. প্রোডাক্ট ও ক্যাটাগরি আপডেট (নীরবে সিঙ্ক হবে)
     es.addEventListener("product.updated", (e) => {
       const parsed = safeParse(e);
       const { action, product_id, product } = parsed?.payload ?? {};
@@ -200,7 +198,6 @@ export function useRealtimeEvents({
       queryClient.invalidateQueries({ queryKey: ["categories"] });
     });
 
-    // ৩. অর্ডার ও পেমেন্ট আপডেট (নীরবে ক্যাশ আপডেট হবে, কোনো ডাবল টোস্ট ছাড়া)
     es.addEventListener("order.created", (e) => {
       const parsed = safeParse(e);
       const { order } = parsed?.payload ?? {};
@@ -245,7 +242,6 @@ export function useRealtimeEvents({
       }
     });
 
-    // ৪. Admin নতুন অর্ডার ও ইউজার আপডেট (নীরবে আপডেট হবে)
     es.addEventListener("admin.order_created", () => {
       queryClient.invalidateQueries({ queryKey: ["admin-orders"] });
       queryClient.invalidateQueries({ queryKey: ["admin-stats"] });
@@ -278,13 +274,11 @@ export function useRealtimeEvents({
       }
     });
 
-    // ৫. রোল ও সিকিউরিটি ইভেন্ট
     es.addEventListener("role.updated", (e) => {
       const parsed = safeParse(e);
       const newRole = parsed?.payload?.role;
       if (!newRole) return;
 
-      // ১. কোনো লোডিং ছাড়াই ইন-প্লেস ক্যাশে সাথে সাথে নতুন role বসিয়ে দিন
       const patchUserRole = (old: any) => {
         if (!old) return old;
         if (old.role) return { ...old, role: newRole };
@@ -307,7 +301,6 @@ export function useRealtimeEvents({
         queryClient.setQueriesData({ queryKey: key }, patchUserRole);
       }
 
-      // ২. ব্যাকগ্রাউন্ডে সাইলেন্টভাবে useMe API কল করে সার্ভার সেশন/কুকি সিঙ্ক করুন (isFetching চলবে, isLoading নয়)
       void queryClient.refetchQueries({
         predicate: (q) => {
           const k = String(q.queryKey[0] ?? "");
@@ -315,6 +308,22 @@ export function useRealtimeEvents({
         },
         type: "active",
       });
+    });
+
+    es.addEventListener("session.created", () => {
+      queryClient.invalidateQueries({ queryKey: ["sessions"] });
+    });
+
+    es.addEventListener("session.revoked", (e) => {
+      const parsed = safeParse(e);
+      const { revoked_session_id, except_session_id } = parsed?.payload ?? {};
+      if (revoked_session_id) {
+        queryClient.setQueryData<any[]>(["sessions"], (old = []) =>
+          old.filter((s) => s.id !== revoked_session_id),
+        );
+      } else {
+        queryClient.invalidateQueries({ queryKey: ["sessions"] });
+      }
     });
 
     es.addEventListener("account.blocked", () => {
@@ -335,6 +344,12 @@ export function useRealtimeEvents({
       setIsConnected(false);
       onForceLogout?.();
       router.replace("/login?error=locked");
+    });
+    es.addEventListener("identity.updated", () => {
+      queryClient.invalidateQueries({ queryKey: ["connected-identities"] });
+    });
+    es.addEventListener("mfa.updated", () => {
+      queryClient.invalidateQueries({ queryKey: ["mfa-status"] });
     });
 
     es.onerror = () => {

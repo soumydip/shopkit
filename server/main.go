@@ -17,12 +17,14 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
 	"github.com/gin-contrib/cors"
 	"github.com/gin-gonic/gin"
 	"github.com/joho/godotenv"
+	"golang.org/x/time/rate"
 )
 
 type Services struct {
@@ -68,6 +70,30 @@ func main() {
 		frontendURL = "http://localhost:3000"
 	}
 
+	// WebAuthn (Passkeys) initialization
+	rpDisplayName := strings.TrimSpace(os.Getenv("WEBAUTHN_RP_DISPLAY_NAME"))
+	if rpDisplayName == "" {
+		rpDisplayName = "Shopkit"
+	}
+	rpID := strings.TrimSpace(os.Getenv("WEBAUTHN_RP_ID"))
+	if rpID == "" {
+		rpID = "localhost"
+	}
+	rawOrigins := strings.TrimSpace(os.Getenv("WEBAUTHN_RP_ORIGINS"))
+	if rawOrigins == "" {
+		rawOrigins = frontendURL
+	}
+	rpOrigins := strings.Split(rawOrigins, ",")
+	for i := range rpOrigins {
+		rpOrigins[i] = strings.TrimSpace(rpOrigins[i])
+	}
+
+	wa, err := auth.NewWebAuthn(rpDisplayName, rpID, rpOrigins)
+	if err != nil {
+		log.Fatalf("WebAuthn init failed: %v", err)
+	}
+	log.Println("WebAuthn initialized")
+
 	// Cloudinary worker initialization
 	cldService, err := global.NewCloudinaryService()
 	if err != nil {
@@ -76,12 +102,13 @@ func main() {
 
 	bgWorker := global.NewBackgroundWorker(redisClient, cldService)
 	bgWorker.Start(ctx, 3)
+
 	// realtime SSE Hub initialization
 	sseHub := realtime.NewHub()
 
 	// Services initialization
 	svcs := &Services{
-		Auth:         auth.NewAuthService(pgPool, redisClient, jwtSecret),
+		Auth:         auth.NewAuthService(pgPool, redisClient, jwtSecret, wa),
 		Notification: notification.NewOTPService(redisClient, jwtSecret),
 		Product:      product.NewProductService(pgPool, redisClient, nil, bgWorker.EnqueueImageDelete),
 	}
@@ -133,10 +160,20 @@ func main() {
 	}
 
 	r.Use(cors.New(cors.Config{
-		AllowOrigins:     allowedOrigins,
-		AllowMethods:     []string{"GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"},
-		AllowHeaders:     []string{"Origin", "Content-Type", "Authorization", "X-Device-ID"},
-		ExposeHeaders:    []string{"X-New-Access-Token"},
+		AllowOrigins: allowedOrigins,
+		AllowMethods: []string{"GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"},
+		AllowHeaders: []string{
+			"Origin",
+			"Content-Type",
+			"Authorization",
+			"X-Device-ID",
+			"X-Passkey-Name",
+			"X-Passkey-Challenge",
+		},
+		ExposeHeaders: []string{
+			"X-New-Access-Token",
+			"Retry-After",
+		},
 		AllowCredentials: true,
 		MaxAge:           12 * time.Hour,
 	}))
@@ -145,20 +182,30 @@ func main() {
 		global.SendSuccess(c, http.StatusOK, "Shopkit API is running")
 	})
 
+	// Global Default Rate Limiter
+	global.InitRateLimiter(global.BucketRule{
+		Rate:  rate.Every(time.Minute / 120),
+		Burst: 60,
+	})
+
 	// API v1 Routes
 	v1 := r.Group("/api/v1")
 	{
-		auth.RegisterAuthRoutes(v1, authCtrl, svcs.Auth)
-		notification.RegisterNotificationRoutes(v1, notificationCtrl, svcs.Notification, svcs.Auth)
-		product.RegisterProductRoutes(v1, svcs.Auth, productCtrl, uploadCtrl)
-		cart.RegisterCartRoutes(v1, svcs.Auth, cartCtrl)
-		order.RegisterOrderRoutes(v1, svcs.Auth, orderCtrl)
-		payment.RegisterRoutes(v1, svcs.Auth, paymentCtrl)
-		users.RegisterUserManagementRoutes(v1, svcs.Auth, AdminUserCtrl)
-	}
+		// realtime SSE Routes , not rate limited, but requires auth
+		v1.GET("/events/stream", global.AuthMiddleware(svcs.Auth), sseHub.StreamHandler)
 
-	// realtime SSE Routes
-	v1.GET("/events/stream", global.AuthMiddleware(svcs.Auth), sseHub.StreamHandler)
+		//  apply deafult rate limit middleware to all v1 routes
+		api := v1.Group("", global.DefaultRateLimit())
+		{
+			auth.RegisterAuthRoutes(api, authCtrl, svcs.Auth)
+			notification.RegisterNotificationRoutes(api, notificationCtrl, svcs.Notification, svcs.Auth)
+			product.RegisterProductRoutes(api, svcs.Auth, productCtrl, uploadCtrl)
+			cart.RegisterCartRoutes(api, svcs.Auth, cartCtrl)
+			order.RegisterOrderRoutes(api, svcs.Auth, orderCtrl)
+			payment.RegisterRoutes(api, svcs.Auth, paymentCtrl)
+			users.RegisterUserManagementRoutes(api, svcs.Auth, AdminUserCtrl)
+		}
+	}
 
 	// 404 handler
 	r.NoRoute(func(c *gin.Context) {

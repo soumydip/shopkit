@@ -1,6 +1,6 @@
 import { Suspense } from "react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { LoginForm } from "@/components/auth/login";
+import LoginForm from "@/components/auth/login";
 import { Metadata } from "next";
 import { Skeleton } from "@/components/ui/skeleton";
 import LoginWithGoogle from "@/components/auth/LoginWithGoogle";

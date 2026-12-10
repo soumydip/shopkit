@@ -59,7 +59,8 @@ ALTER TABLE users ADD COLUMN IF NOT EXISTS lock_until TIMESTAMPTZ NULL;
 
 
 CREATE EXTENSION IF NOT EXISTS pg_trgm;
-
+ALTER TABLE users
+ADD COLUMN IF NOT EXISTS profile_picture TEXT;
 CREATE INDEX IF NOT EXISTS idx_users_fullname_trgm
   ON users USING gin (full_name gin_trgm_ops) WHERE deleted_at IS NULL;
 CREATE INDEX IF NOT EXISTS idx_users_email_trgm
@@ -85,7 +86,32 @@ CREATE TABLE IF NOT EXISTS auth_identities (
 );
 CREATE INDEX IF NOT EXISTS idx_identities_user_id ON auth_identities(user_id);
 
+CREATE TABLE IF NOT EXISTS user_mfa (
+    user_id UUID PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    totp_secret TEXT NOT NULL,        
+    is_enabled BOOLEAN NOT NULL DEFAULT FALSE,
+    backup_codes TEXT[] NOT NULL DEFAULT '{}',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_user_mfa_enabled ON user_mfa (user_id) WHERE is_enabled = TRUE;
 
 
+CREATE TABLE IF NOT EXISTS user_passkeys (
+    id UUID PRIMARY KEY,
+    user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    credential_id BYTEA UNIQUE NOT NULL,
+    public_key BYTEA NOT NULL,
+    attestation_type TEXT NOT NULL DEFAULT 'none',
+    transport TEXT[] NOT NULL DEFAULT '{}',
+    flags_backup_eligible BOOLEAN NOT NULL DEFAULT FALSE,
+    flags_backup_state BOOLEAN NOT NULL DEFAULT FALSE,
+    sign_count BIGINT NOT NULL DEFAULT 0,
+    aaguid BYTEA,
+    device_name TEXT NOT NULL DEFAULT 'Passkey',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    last_used_at TIMESTAMPTZ
+);
 
+CREATE INDEX IF NOT EXISTS idx_user_passkeys_user_id ON user_passkeys (user_id);
   

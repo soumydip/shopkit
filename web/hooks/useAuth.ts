@@ -28,14 +28,39 @@ export function useMe() {
   });
 }
 
+export interface LoginResponseData {
+  requires_2fa?: boolean;
+  mfa_token?: string;
+  user?: unknown;
+}
+
 export function useLogin() {
   const qc = useQueryClient();
-  return useMutation<unknown, ApiError, LoginInput>({
-    mutationFn: (body) => api.post("/auth/login", body),
-    onSuccess: () => qc.invalidateQueries({ queryKey: authKeys.me }),
+  return useMutation<LoginResponseData, ApiError, LoginInput>({
+    mutationFn: async (body) => {
+      const res = await api.post("/auth/login", body);
+      return res?.data?.data ?? res?.data ?? res;
+    },
+    onSuccess: (data) => {
+      if (!data?.requires_2fa) {
+        qc.invalidateQueries({ queryKey: authKeys.me });
+      }
+    },
   });
 }
 
+export function useVerifyMFALogin() {
+  const qc = useQueryClient();
+  return useMutation<unknown, ApiError, { mfa_token: string; code: string }>({
+    mutationFn: async (body) => {
+      const res = await api.post("/auth/2fa/verify-login", body);
+      return res?.data?.data ?? res?.data ?? res;
+    },
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: authKeys.me });
+    },
+  });
+}
 export function useRegister() {
   const qc = useQueryClient();
   return useMutation<unknown, ApiError, RegisterInput>({
@@ -106,7 +131,11 @@ export function useVerifyEmailChangeOtp() {
 
 export function useChangeEmail() {
   const qc = useQueryClient();
-  return useMutation<unknown, ApiError, { email: string,new_email:string }>({
+  return useMutation<
+    unknown,
+    ApiError,
+    { email: string; new_email: string } & StepUpFields
+  >({
     mutationFn: (body) => api.put("/auth/change-email", body),
     onSuccess: (_, variables) => {
       const currentUser = useAuthStore.getState().user;
@@ -193,7 +222,6 @@ export function useUpdateProfile() {
   });
 }
 
-
 export function useChangePassword() {
   return useMutation<
     unknown,
@@ -206,6 +234,70 @@ export function useChangePassword() {
     },
     onError: (err) => {
       toast.error(err.message || "Failed to update password");
+    },
+  });
+}
+
+export interface StepUpFields {
+  mfa_code?: string;
+  passkey_challenge_id?: string;
+  passkey_assertion?: unknown;
+}
+
+export function useSendResetPasswordOtp() {
+  return useMutation<unknown, ApiError, { email: string }>({
+    mutationFn: async ({ email }) => {
+      const res = await api.post<ApiResponse<unknown>>(
+        "/otp/send-reset-password",
+        { email },
+      );
+      return res.data;
+    },
+    onSuccess: () => {
+      toast.success("Reset OTP sent to your email");
+    },
+    onError: (err) => {
+      toast.error(err.message || "Failed to send OTP");
+    },
+  });
+}
+
+export function useVerifyResetPasswordOtp() {
+  return useMutation<unknown, ApiError, { email: string; otp: string }>({
+    mutationFn: async ({ email, otp }) => {
+      const res = await api.post<ApiResponse<unknown>>(
+        "/otp/verify-reset-password",
+        { email, otp },
+      );
+      return res.data;
+    },
+    onSuccess: () => {
+      toast.success("Email verified");
+    },
+    onError: (err) => {
+      toast.error(err.message || "Invalid or expired OTP");
+    },
+  });
+}
+
+export function useResetPassword() {
+  return useMutation<
+    unknown,
+    ApiError,
+    { email: string; password: string } & StepUpFields
+  >({
+    mutationFn: async (payload) => {
+      const res = await api.post<ApiResponse<unknown>>(
+        "/auth/reset-password",
+        payload,
+      );
+      return res.data;
+    },
+    onSuccess: () => {
+      toast.success("Password reset successfully! Please sign in.");
+    },
+    onError: (err) => {
+      toast.error(err.message || "Failed to reset password");
     },
   });
 }

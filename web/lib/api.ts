@@ -1,8 +1,10 @@
 import axios, { AxiosError } from "axios";
+import { toast } from "sonner";
 
 export interface ApiError {
   status: number | null;
   message: string;
+  retryAfter?: number;
   data?: unknown;
 }
 
@@ -11,9 +13,12 @@ export interface ApiResponse<T> {
   message: string;
   data: T;
 }
+
 type ForbiddenHandler = () => void;
 let onForbidden: ForbiddenHandler | null = null;
 let lastForbiddenAt = 0;
+let lastRateLimitToastAt = 0;
+
 export function setForbiddenHandler(fn: ForbiddenHandler | null) {
   onForbidden = fn;
 }
@@ -63,13 +68,30 @@ api.interceptors.request.use(
 api.interceptors.response.use(
   (response) => response,
   (error: AxiosError<{ message?: string }>) => {
-    const apiError: ApiError = {
-      status: error.response?.status ?? null,
-      message:
+    const status = error.response?.status ?? null;
+    const retryAfterHeader = error.response?.headers?.["retry-after"];
+    const parsedRetry = retryAfterHeader ? parseInt(retryAfterHeader, 10) : NaN;
+    const retryAfter =
+      !Number.isNaN(parsedRetry) && parsedRetry > 0 ? parsedRetry : undefined;
+
+    let message =
+      error.response?.data?.message ||
+      (error.request
+        ? "No response received from the server"
+        : error.message);
+
+    if (status === 429) {
+      message =
         error.response?.data?.message ||
-        (error.request
-          ? "No response received from the server"
-          : error.message),
+        (retryAfter
+          ? `Too many requests. Please try again in ${retryAfter} seconds.`
+          : "Too many requests. Please slow down and try again shortly.");
+    }
+
+    const apiError: ApiError = {
+      status,
+      message,
+      retryAfter,
       data: error.response?.data,
     };
 
@@ -90,6 +112,18 @@ api.interceptors.response.use(
       if (!isMeCall && now - lastForbiddenAt > 3000) {
         lastForbiddenAt = now;
         onForbidden?.();
+      }
+    }
+
+    // 429 Too Many Requests
+    if (apiError.status === 429 && typeof window !== "undefined") {
+      const now = Date.now();
+      if (now - lastRateLimitToastAt > 3000) {
+        lastRateLimitToastAt = now;
+        toast.error(apiError.message, {
+          id: "rate-limit-error",
+          duration: retryAfter ? Math.min(retryAfter * 1000, 8000) : 5000,
+        });
       }
     }
 

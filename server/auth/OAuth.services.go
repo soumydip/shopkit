@@ -42,110 +42,6 @@ type GoogleService struct {
 	verifier *oidc.IDTokenVerifier
 }
 
-func (s *AuthService) LoginWithGoogle(ctx context.Context, p GoogleProfile, userAgent, ip, devicesId string) (*User, string, string, error) {
-	if !p.EmailVerified {
-		return nil, "", "", ErrEmailNotVerified
-	}
-	email := strings.ToLower(strings.TrimSpace(p.Email))
-
-	tx, err := s.db.Begin(ctx)
-	if err != nil {
-		return nil, "", "", err
-	}
-	defer tx.Rollback(ctx)
-
-	var user User
-	var lockUntil *time.Time
-
-	err = tx.QueryRow(ctx, `
-		SELECT u.id, u.full_name, u.email, u.role, u.is_active, u.is_blocked, u.lock_until
-		FROM auth_identities i
-		JOIN users u ON u.id = i.user_id
-		WHERE i.provider = 'google' AND i.provider_user_id = $1 AND u.deleted_at IS NULL`,
-		p.Sub,
-	).Scan(&user.ID, &user.Name, &user.Email, &user.Role, &user.IsActive, &user.IsBlocked, &lockUntil)
-
-	switch {
-	case err == nil:
-		if user.IsBlocked {
-			return nil, "", "", ErrAccountBlocked
-		}
-		if !user.IsActive || (lockUntil != nil && lockUntil.After(time.Now())) {
-			return nil, "", "", ErrAccountDisabled
-		}
-
-	case errors.Is(err, pgx.ErrNoRows):
-		var emailVerified bool
-		err = tx.QueryRow(ctx, `
-			SELECT id, full_name, email, role, is_active, is_blocked, lock_until, is_email_verified
-			FROM users
-			WHERE email = $1 AND deleted_at IS NULL`,
-			email,
-		).Scan(&user.ID, &user.Name, &user.Email, &user.Role, &user.IsActive, &user.IsBlocked, &lockUntil, &emailVerified)
-
-		switch {
-		case err == nil:
-			if user.IsBlocked {
-				return nil, "", "", ErrAccountBlocked
-			}
-			if !user.IsActive || (lockUntil != nil && lockUntil.After(time.Now())) {
-				return nil, "", "", ErrAccountDisabled
-			}
-
-			if !emailVerified {
-				if _, err := tx.Exec(ctx, `
-					UPDATE users
-					SET is_email_verified = TRUE, password_hash = NULL, updated_at = NOW()
-					WHERE id = $1`,
-					user.ID,
-				); err != nil {
-					return nil, "", "", fmt.Errorf("failed to verify user email: %w", err)
-				}
-			}
-
-		case errors.Is(err, pgx.ErrNoRows):
-			user = User{
-				ID:       uuid.NewV7(),
-				Name:     p.Name,
-				Email:    email,
-				Role:     RoleCustomer,
-				IsActive: true,
-			}
-			if _, err := tx.Exec(ctx, `
-				INSERT INTO users (id, full_name, email, role, is_active, is_email_verified)
-				VALUES ($1, $2, $3, $4, TRUE, TRUE)`,
-				user.ID, user.Name, user.Email, user.Role,
-			); err != nil {
-				return nil, "", "", fmt.Errorf("failed to create user: %w", err)
-			}
-
-		default:
-			return nil, "", "", err
-		}
-
-		if _, err := tx.Exec(ctx, `
-			INSERT INTO auth_identities (id, user_id, provider, provider_user_id)
-			VALUES ($1, $2, 'google', $3)`,
-			uuid.NewV7(), user.ID, p.Sub,
-		); err != nil {
-			return nil, "", "", fmt.Errorf("failed to link google account: %w", err)
-		}
-
-	default:
-		return nil, "", "", err
-	}
-
-	if err := tx.Commit(ctx); err != nil {
-		return nil, "", "", err
-	}
-
-	access, refresh, err := s.createSession(ctx, user.ID, user.Role, userAgent, ip, devicesId)
-	if err != nil {
-		return nil, "", "", fmt.Errorf("failed to create session: %w", err)
-	}
-	return &user, access, refresh, nil
-}
-
 func NewGoogleService(ctx context.Context, auth *AuthService, rdb *redis.Client, cfg GoogleConfig) (*GoogleService, error) {
 	provider, err := oidc.NewProvider(ctx, "https://accounts.google.com")
 	if err != nil {
@@ -178,7 +74,6 @@ func randomToken() (string, error) {
 	return base64.RawURLEncoding.EncodeToString(b), nil
 }
 
-// রিসিভার (s *GoogleService) ঠিক করা হয়েছে
 func (s *GoogleService) AuthURL(ctx context.Context) (authURL, state string, err error) {
 	state, err = randomToken()
 	if err != nil {
@@ -206,31 +101,41 @@ func (s *GoogleService) AuthURL(ctx context.Context) (authURL, state string, err
 	return authURL, state, nil
 }
 
-func (s *GoogleService) Login(ctx context.Context, state, cookieState, code, userAgent, ip, devicesId string) (*User, string, string, error) {
+func (s *GoogleService) Login(ctx context.Context, state, cookieState, code, userAgent, ip, devicesId string) (*LoginOutcome, error) {
+	profile, err := s.VerifyOAuthProfile(ctx, state, cookieState, code)
+	if err != nil {
+		return nil, err
+	}
+
+	return s.auth.LoginWithGoogle(ctx, *profile, userAgent, ip, devicesId)
+}
+
+// VerifyOAuthProfile exchanges code using PKCE & verifies OIDC ID token without creating a login session
+func (s *GoogleService) VerifyOAuthProfile(ctx context.Context, state, cookieState, code string) (*GoogleProfile, error) {
 	if state == "" || code == "" || cookieState == "" || cookieState != state {
-		return nil, "", "", ErrGoogleInvalidState
+		return nil, ErrGoogleInvalidState
 	}
 
 	raw, err := s.rdb.GetDel(ctx, oauthStatePrefix+state).Result()
 	if err != nil {
-		return nil, "", "", ErrGoogleInvalidState
+		return nil, ErrGoogleInvalidState
 	}
 	var p pendingAuth
 	if json.Unmarshal([]byte(raw), &p) != nil {
-		return nil, "", "", ErrGoogleInvalidState
+		return nil, ErrGoogleInvalidState
 	}
 
 	tok, err := s.oauth.Exchange(ctx, code, oauth2.VerifierOption(p.Verifier))
 	if err != nil {
-		return nil, "", "", ErrGoogleFailed
+		return nil, ErrGoogleFailed
 	}
 	rawID, ok := tok.Extra("id_token").(string)
 	if !ok {
-		return nil, "", "", ErrGoogleFailed
+		return nil, ErrGoogleFailed
 	}
 	idToken, err := s.verifier.Verify(ctx, rawID)
 	if err != nil || idToken.Nonce != p.Nonce {
-		return nil, "", "", ErrGoogleFailed
+		return nil, ErrGoogleFailed
 	}
 
 	var claims struct {
@@ -240,16 +145,126 @@ func (s *GoogleService) Login(ctx context.Context, state, cookieState, code, use
 		Name          string `json:"name"`
 	}
 	if err := idToken.Claims(&claims); err != nil || claims.Sub == "" || claims.Email == "" {
-		return nil, "", "", ErrGoogleFailed
+		return nil, ErrGoogleFailed
+	}
+	if !claims.EmailVerified {
+		return nil, ErrEmailNotVerified
 	}
 	if claims.Name == "" {
 		claims.Name = claims.Email
 	}
 
-	return s.auth.LoginWithGoogle(ctx, GoogleProfile{
+	return &GoogleProfile{
 		Sub:           claims.Sub,
-		Email:         claims.Email,
+		Email:         strings.ToLower(strings.TrimSpace(claims.Email)),
 		Name:          claims.Name,
 		EmailVerified: claims.EmailVerified,
-	}, userAgent, ip, devicesId)
+	}, nil
+}
+
+func (s *AuthService) LoginWithGoogle(ctx context.Context, p GoogleProfile, userAgent, ip, devicesId string) (*LoginOutcome, error) {
+	if !p.EmailVerified {
+		return nil, ErrEmailNotVerified
+	}
+	email := strings.ToLower(strings.TrimSpace(p.Email))
+
+	tx, err := s.db.Begin(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback(ctx)
+
+	var user User
+	var lockUntil *time.Time
+
+	err = tx.QueryRow(ctx, `
+		SELECT u.id, u.full_name, u.email, u.role, u.is_active, u.is_blocked, u.lock_until
+		FROM auth_identities i
+		JOIN users u ON u.id = i.user_id
+		WHERE i.provider = 'google' AND i.provider_user_id = $1 AND u.deleted_at IS NULL`,
+		p.Sub,
+	).Scan(&user.ID, &user.Name, &user.Email, &user.Role, &user.IsActive, &user.IsBlocked, &lockUntil)
+
+	switch {
+	case err == nil:
+		if user.IsBlocked {
+			return nil, ErrAccountBlocked
+		}
+		if !user.IsActive || (lockUntil != nil && lockUntil.After(time.Now())) {
+			return nil, ErrAccountDisabled
+		}
+
+	case errors.Is(err, pgx.ErrNoRows):
+		// ইমেইলটি আগে থেকেই রেজিস্টার্ড কি না চেক করুন (অটো-লিংকিং প্রতিরোধ)
+		var existingID uuid.UUID
+		checkErr := tx.QueryRow(ctx, `
+			SELECT id FROM users WHERE email = $1 AND deleted_at IS NULL`,
+			email,
+		).Scan(&existingID)
+
+		if checkErr == nil {
+			return nil, ErrInvalidCredentials
+		}
+		if !errors.Is(checkErr, pgx.ErrNoRows) {
+			return nil, checkErr
+		}
+
+		// একদম নতুন ইউজার হলে অ্যাকাউন্ট ও Google identity তৈরি করুন
+		user = User{
+			ID:       uuid.NewV7(),
+			Name:     p.Name,
+			Email:    email,
+			Role:     RoleCustomer,
+			IsActive: true,
+		}
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO users (id, full_name, email, role, is_active, is_email_verified)
+			VALUES ($1, $2, $3, $4, TRUE, TRUE)`,
+			user.ID, user.Name, user.Email, user.Role,
+		); err != nil {
+			return nil, fmt.Errorf("failed to create user: %w", err)
+		}
+
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO auth_identities (id, user_id, provider, provider_user_id)
+			VALUES ($1, $2, 'google', $3)`,
+			uuid.NewV7(), user.ID, p.Sub,
+		); err != nil {
+			return nil, fmt.Errorf("failed to link google account: %w", err)
+		}
+
+	default:
+		return nil, err
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return nil, err
+	}
+
+	// সেশন তৈরির আগেই 2FA চালু আছে কি না চেক করুন
+	mfaStatus, err := s.GetMFAStatus(ctx, user.ID)
+	if err != nil {
+		return nil, fmt.Errorf("failed to check MFA status: %w", err)
+	}
+	if mfaStatus.IsEnabled {
+		mfaToken, err := s.CreateMFALoginChallenge(ctx, user.ID)
+		if err != nil {
+			return nil, fmt.Errorf("failed to create 2FA challenge: %w", err)
+		}
+		return &LoginOutcome{
+			Requires2FA: true,
+			MFAToken:    mfaToken,
+		}, nil
+	}
+
+	access, refresh, err := s.createSession(ctx, user.ID, user.Role, userAgent, ip, devicesId)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create session: %w", err)
+	}
+
+	return &LoginOutcome{
+		User:         &user,
+		AccessToken:  access,
+		RefreshToken: refresh,
+	}, nil
 }

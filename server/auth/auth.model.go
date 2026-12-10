@@ -55,7 +55,6 @@ type Session struct {
 	IP        string    `json:"ip"`
 	UserAgent string    `json:"user_agent"`
 	CreatedAt time.Time `json:"created_at"`
-	UpdatedAt time.Time `json:"updated_at"`
 }
 
 type UpdateUserDetailsReq struct {
@@ -81,4 +80,22 @@ type UploadProfilePicReq struct {
 type ChangeEmailReq struct {
 	Email    string `json:"email"`
 	NewEmail string `json:"new_email"`
+}
+
+type LinkedIdentity struct {
+	Provider       string    `json:"provider"`
+	ProviderUserID string    `json:"provider_user_id"`
+	CreatedAt      time.Time `json:"created_at"`
+}
+
+type ConnectedMethodsResponse struct {
+	HasPassword bool             `json:"has_password"`
+	Identities  []LinkedIdentity `json:"identities"`
+}
+
+type PendingOAuthLink struct {
+	UserID         uuid.UUID `json:"user_id"`
+	Provider       string    `json:"provider"`
+	ProviderUserID string    `json:"provider_user_id"`
+	Email          string    `json:"email"`
 }

@@ -10,6 +10,7 @@ import (
 	"time"
 	"uuid"
 
+	"github.com/go-webauthn/webauthn/webauthn"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -36,13 +37,15 @@ type AuthService struct {
 	db        *pgxpool.Pool
 	rdb       *redis.Client
 	jwtSecret string
+	webauthn  *webauthn.WebAuthn
 }
 
-func NewAuthService(db *pgxpool.Pool, rdb *redis.Client, jwtSecret string) *AuthService {
+func NewAuthService(db *pgxpool.Pool, rdb *redis.Client, jwtSecret string, webauthn *webauthn.WebAuthn) *AuthService {
 	return &AuthService{
 		db:        db,
 		rdb:       rdb,
 		jwtSecret: jwtSecret,
+		webauthn:  webauthn,
 	}
 }
 
@@ -197,7 +200,15 @@ func (s *AuthService) RegisterUser(ctx context.Context, req RegisterReq) (*User,
 
 var ErrOAuthLoginRequired = errors.New("this account uses Google sign-in, please continue with Google")
 
-func (s *AuthService) LoginUser(ctx context.Context, req LoginReq, userAgent, ipStr string) (*User, string, string, error) {
+type LoginOutcome struct {
+	User         *User
+	AccessToken  string
+	RefreshToken string
+	Requires2FA  bool
+	MFAToken     string
+}
+
+func (s *AuthService) LoginUser(ctx context.Context, req LoginReq, userAgent, ipStr string) (*LoginOutcome, error) {
 	email := strings.TrimSpace(strings.ToLower(req.Email))
 
 	var user User
@@ -220,31 +231,70 @@ func (s *AuthService) LoginUser(ctx context.Context, req LoginReq, userAgent, ip
 	)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			return nil, "", "", ErrInvalidCredentials
+			return nil, ErrInvalidCredentials
 		}
-		return nil, "", "", fmt.Errorf("failed to fetch user: %w", err)
+		return nil, fmt.Errorf("failed to fetch user: %w", err)
 	}
 
 	if user.IsBlocked {
-		return nil, "", "", ErrAccountBlocked
+		return nil, ErrAccountBlocked
 	}
 	if !user.IsActive || (lockUntil != nil && lockUntil.After(time.Now())) {
-		return nil, "", "", ErrAccountDisabled
+		return nil, ErrAccountDisabled
 	}
 
 	if user.PasswordHash == "" {
-		return nil, "", "", ErrOAuthLoginRequired
+		return nil, ErrOAuthLoginRequired
 	}
 
 	if err := bcrypt.CompareHashAndPassword([]byte(user.PasswordHash), []byte(req.Password)); err != nil {
-		return nil, "", "", ErrInvalidCredentials
+		return nil, ErrInvalidCredentials
+	}
+
+	// পাসওয়ার্ড সঠিক হওয়ার পর 2FA স্ট্যাটাস চেক
+	mfaStatus, err := s.GetMFAStatus(ctx, user.ID)
+	if err != nil {
+		return nil, fmt.Errorf("failed to check MFA status: %w", err)
+	}
+
+	if mfaStatus.IsEnabled {
+		mfaToken, err := s.CreateMFALoginChallenge(ctx, user.ID)
+		if err != nil {
+			return nil, fmt.Errorf("failed to create 2FA challenge: %w", err)
+		}
+		return &LoginOutcome{
+			Requires2FA: true,
+			MFAToken:    mfaToken,
+		}, nil
 	}
 
 	accessToken, refreshToken, err := s.createSession(ctx, user.ID, user.Role, userAgent, ipStr, req.DeviceID)
 	if err != nil {
-		return nil, "", "", fmt.Errorf("failed to create session: %w", err)
+		return nil, fmt.Errorf("failed to create session: %w", err)
 	}
 
+	return &LoginOutcome{
+		User:         &user,
+		AccessToken:  accessToken,
+		RefreshToken: refreshToken,
+	}, nil
+}
+
+func (s *AuthService) IssueSessionForUser(ctx context.Context, userID uuid.UUID, userAgent, ipStr, deviceID string) (*User, string, string, error) {
+	var user User
+	err := s.db.QueryRow(ctx, `
+		SELECT id, full_name, email, COALESCE(phone, ''), role
+		FROM users
+		WHERE id = $1 AND deleted_at IS NULL
+	`, userID).Scan(&user.ID, &user.Name, &user.Email, &user.Phone, &user.Role)
+	if err != nil {
+		return nil, "", "", err
+	}
+
+	accessToken, refreshToken, err := s.createSession(ctx, user.ID, user.Role, userAgent, ipStr, deviceID)
+	if err != nil {
+		return nil, "", "", err
+	}
 	return &user, accessToken, refreshToken, nil
 }
 
@@ -327,28 +377,35 @@ func (s *AuthService) RefreshSession(ctx context.Context, rawRefreshToken string
 }
 
 func (s *AuthService) GetAllSessions(ctx context.Context, userID uuid.UUID) ([]Session, error) {
-	// Fetch all sessions for the user from the database
 	query := `
-		SELECT id, device_id, ip, user_agent, created_at, updated_at
+		SELECT 
+			id, 
+			user_id, 
+			COALESCE(device_id, ''), 
+			COALESCE(host(ip_address), ''), 
+			COALESCE(user_agent, ''), 
+			created_at
 		FROM sessions
-		WHERE user_id = $1::uuid  
+		WHERE user_id = $1
+		ORDER BY created_at DESC
 	`
-	rows, err := s.db.Query(ctx, query, userID.String())
+
+	rows, err := s.db.Query(ctx, query, userID)
 	if err != nil {
 		return nil, fmt.Errorf("failed to fetch login devices: %w", err)
 	}
 	defer rows.Close()
 
-	var sessions []Session
+	sessions := make([]Session, 0)
 	for rows.Next() {
 		var session Session
 		err := rows.Scan(
 			&session.ID,
+			&session.UserID,
 			&session.DeviceID,
 			&session.IP,
 			&session.UserAgent,
 			&session.CreatedAt,
-			&session.UpdatedAt,
 		)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan session: %w", err)
@@ -363,30 +420,32 @@ func (s *AuthService) GetAllSessions(ctx context.Context, userID uuid.UUID) ([]S
 	return sessions, nil
 }
 
-func (s *AuthService) DeleteParticularSession(ctx context.Context, sessionID uuid.UUID, userId uuid.UUID) error {
+func (s *AuthService) DeleteParticularSession(ctx context.Context, sessionID uuid.UUID, userID uuid.UUID) error {
 	query := `
 		DELETE FROM sessions
-		WHERE id = $1::uuid AND user_id = $2::uuid
+		WHERE id = $1 AND user_id = $2
 	`
-	_, err := s.db.Exec(ctx, query, sessionID.String(), userId.String())
+	cmdTag, err := s.db.Exec(ctx, query, sessionID, userID)
 	if err != nil {
 		return fmt.Errorf("failed to delete session: %w", err)
+	}
+	if cmdTag.RowsAffected() == 0 {
+		return fmt.Errorf("session not found or already revoked")
 	}
 	return nil
 }
 
-func (s *AuthService) DeleteAllOthersSessions(ctx context.Context, userId uuid.UUID, cuurentSessionID uuid.UUID) error {
+func (s *AuthService) DeleteAllOthersSessions(ctx context.Context, userID uuid.UUID, currentSessionID uuid.UUID) error {
 	query := `
 		DELETE FROM sessions
-		WHERE user_id = $1::uuid AND id != $2::uuid
+		WHERE user_id = $1 AND id != $2
 	`
-	_, err := s.db.Exec(ctx, query, userId.String(), cuurentSessionID.String())
+	_, err := s.db.Exec(ctx, query, userID, currentSessionID)
 	if err != nil {
 		return fmt.Errorf("failed to delete other sessions: %w", err)
 	}
 	return nil
 }
-
 func (s *AuthService) UpdateUserProfile(ctx context.Context, userID uuid.UUID, req UpdateUserDetailsReq) (*User, error) {
 	query := `
 	UPDATE users
@@ -446,18 +505,7 @@ func (s *AuthService) UpdateUserPassword(ctx context.Context, userID uuid.UUID, 
 	return nil
 }
 
-func (s *AuthService) ResetUserPassword(ctx context.Context, email string, newPassword string) error {
-	var userID uuid.UUID
-	err := s.db.QueryRow(ctx, `SELECT id FROM users WHERE email = $1`, email).Scan(&userID)
-	if err != nil {
-		return fmt.Errorf("failed to fetch user ID: %w", err)
-	}
 
-	return s.UpdateUserPassword(ctx, userID, UpdateUserPasswordReq{
-		CurrentPassword: "",
-		NewPassword:     newPassword,
-	})
-}
 
 func (s *AuthService) GetUserAvatarURL(ctx context.Context, userID uuid.UUID) (*string, error) {
 	var avatarURL *string
@@ -495,8 +543,45 @@ func (s *AuthService) UpdateUserAvatarURL(ctx context.Context, userID uuid.UUID,
 	return nil
 }
 
+func (s *AuthService) ResetUserPassword(ctx context.Context, email string, newPassword string, stepUp StepUpVerificationReq) error {
+	email = strings.ToLower(strings.TrimSpace(email))
+	var userID uuid.UUID
+	err := s.db.QueryRow(ctx, `SELECT id FROM users WHERE email = $1 AND deleted_at IS NULL`, email).Scan(&userID)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrEmailNotFound
+		}
+		return fmt.Errorf("failed to fetch user ID: %w", err)
+	}
 
-func (s *AuthService) UpdateUserEmail(ctx context.Context, userID uuid.UUID, newEmail string) error {
+	if err := s.VerifyStepUpAuth(ctx, userID, stepUp); err != nil {
+		return err
+	}
+
+	passwordHash, err := bcrypt.GenerateFromPassword([]byte(newPassword), bcrypt.DefaultCost)
+	if err != nil {
+		return fmt.Errorf("failed to hash new password: %w", err)
+	}
+
+	_, err = s.db.Exec(ctx, `
+		UPDATE users
+		SET password_hash = $1, updated_at = NOW()
+		WHERE id = $2::uuid
+	`, string(passwordHash), userID)
+	if err != nil {
+		return fmt.Errorf("failed to reset user password: %w", err)
+	}
+
+	_ = s.RevokeAllUserSessions(ctx, userID)
+	return nil
+}
+
+func (s *AuthService) UpdateUserEmail(ctx context.Context, userID uuid.UUID, newEmail string, stepUp StepUpVerificationReq) error {
+	if err := s.VerifyStepUpAuth(ctx, userID, stepUp); err != nil {
+		return err
+	}
+
+	newEmail = strings.ToLower(strings.TrimSpace(newEmail))
 	query := `
 		UPDATE users
 		SET email = $1,
@@ -516,7 +601,6 @@ func (s *AuthService) UpdateUserEmail(ctx context.Context, userID uuid.UUID, new
 		return ErrUserNotFound
 	}
 
-	// Delete profile cache and OTP verification cache in a single Redis call
 	if s.rdb != nil {
 		profileCacheKey := ProfileCacheKeyPref + userID.String()
 		verifyCacheKey := "email_verify:" + newEmail

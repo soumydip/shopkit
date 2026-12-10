@@ -2,8 +2,10 @@ package notification
 
 import (
 	"Shopkit/global"
+	"time"
 
 	"github.com/gin-gonic/gin"
+	"golang.org/x/time/rate"
 )
 
 func RegisterNotificationRoutes(
@@ -12,17 +14,27 @@ func RegisterNotificationRoutes(
 	otpService *OTPService,
 	authProvider global.AuthProvider,
 ) {
+	sendOTPLimit := global.CustomRateLimit(global.BucketRule{
+		Rate:  rate.Every(2 * time.Minute),
+		Burst: 3,
+	})
+
+	verifyOTPLimit := global.CustomRateLimit(global.BucketRule{
+		Rate:  rate.Every(time.Minute),
+		Burst: 5,
+	})
+
 	otpRoutes := v1.Group("/otp")
 	{
-		otpRoutes.POST("/send-register", otpController.SendRegisterOTP)
-		otpRoutes.POST("/verify-register", otpController.VerifyRegisterOTP)
-		otpRoutes.POST("/send-reset-password", otpController.SendResetPasswordOTP)
-		otpRoutes.POST("/verify-reset-password", otpController.VerifyResetPasswordOTP)
+		otpRoutes.POST("/send-register", sendOTPLimit, otpController.SendRegisterOTP)
+		otpRoutes.POST("/verify-register", verifyOTPLimit, otpController.VerifyRegisterOTP)
+		otpRoutes.POST("/send-reset-password", sendOTPLimit, otpController.SendResetPasswordOTP)
+		otpRoutes.POST("/verify-reset-password", verifyOTPLimit, otpController.VerifyResetPasswordOTP)
 	}
 
 	protectedOtpRoutes := otpRoutes.Group("", global.AuthMiddleware(authProvider))
 	{
-		protectedOtpRoutes.POST("/send-email-change", otpController.SendEmailChangeOTP)
-		protectedOtpRoutes.POST("/verify-email-change", otpController.VerifyEmailChangeOTP)
+		protectedOtpRoutes.POST("/send-email-change", sendOTPLimit, otpController.SendEmailChangeOTP)
+		protectedOtpRoutes.POST("/verify-email-change", verifyOTPLimit, otpController.VerifyEmailChangeOTP)
 	}
 }

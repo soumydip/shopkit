@@ -2,8 +2,10 @@ package product
 
 import (
 	"Shopkit/global"
+	"time"
 
 	"github.com/gin-gonic/gin"
+	"golang.org/x/time/rate"
 )
 
 func RegisterProductRoutes(
@@ -17,23 +19,33 @@ func RegisterProductRoutes(
 	v1.GET("/products/:id", prodCtrl.GetProductDetails)
 	v1.GET("/products/brands", prodCtrl.ListBrands)
 
+	catalogWriteLimit := global.CustomRateLimit(global.BucketRule{
+		Rate:  rate.Every(3 * time.Second),
+		Burst: 10,
+	})
+
+	mediaUploadLimit := global.CustomRateLimit(global.BucketRule{
+		Rate:  rate.Every(6 * time.Second),
+		Burst: 5,
+	})
+
 	adminGroup := v1.Group("/admin")
 	adminGroup.Use(global.AuthMiddleware(authProvider), global.RequireRole("admin"))
 	{
 		adminGroup.GET("/categories", prodCtrl.AdminListCategories)
-		adminGroup.POST("/categories", prodCtrl.CreateCategory)
-		adminGroup.PUT("/categories/:id", prodCtrl.UpdateCategory)
-		adminGroup.DELETE("/categories/:id", prodCtrl.DeleteCategory)
+		adminGroup.POST("/categories", catalogWriteLimit, prodCtrl.CreateCategory)
+		adminGroup.PUT("/categories/:id", catalogWriteLimit, prodCtrl.UpdateCategory)
+		adminGroup.DELETE("/categories/:id", catalogWriteLimit, prodCtrl.DeleteCategory)
 	}
 
 	manageGroup := v1.Group("/manage")
 	manageGroup.Use(global.AuthMiddleware(authProvider), global.RequireRole("admin", "seller"))
 	{
-		manageGroup.POST("/products", prodCtrl.CreateProduct)
-		manageGroup.PUT("/products/:id", prodCtrl.UpdateProduct)
-		manageGroup.DELETE("/products/:id", prodCtrl.DeleteProduct)
+		manageGroup.POST("/products", catalogWriteLimit, prodCtrl.CreateProduct)
+		manageGroup.PUT("/products/:id", catalogWriteLimit, prodCtrl.UpdateProduct)
+		manageGroup.DELETE("/products/:id", catalogWriteLimit, prodCtrl.DeleteProduct)
 
-		manageGroup.POST("/upload", uploadCtrl.UploadImages)
-		manageGroup.DELETE("/upload", uploadCtrl.DeleteImage)
+		manageGroup.POST("/upload", mediaUploadLimit, uploadCtrl.UploadImages)
+		manageGroup.DELETE("/upload", mediaUploadLimit, uploadCtrl.DeleteImage)
 	}
 }

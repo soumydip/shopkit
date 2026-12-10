@@ -134,3 +134,4 @@ func (ctrl *OTPController) SendEmailChangeOTP(ctx *gin.Context) {
 func (ctrl *OTPController) VerifyEmailChangeOTP(ctx *gin.Context) {
 	ctrl.verifyOTPByPurpose(ctx, EmailChange)
 }
+

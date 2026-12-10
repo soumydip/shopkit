@@ -2,6 +2,7 @@
 
 import React, { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
+import { useQuery } from "@tanstack/react-query";
 import {
   Camera,
   Loader2,
@@ -18,8 +19,10 @@ import {
   Lock,
   Eye,
   EyeOff,
+  Fingerprint,
 } from "lucide-react";
 import { toast } from "sonner";
+import api, { type ApiResponse } from "@/lib/api";
 import { useMounted } from "@/hooks/useMounted";
 import {
   useMe,
@@ -30,6 +33,7 @@ import {
   useChangeEmail,
   useChangePassword,
 } from "@/hooks/useAuth";
+import { usePasskeys, useStepUpPasskey } from "@/hooks/usePasskeys";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -70,6 +74,25 @@ export default function ProfilePage() {
   const verifyEmailOtp = useVerifyEmailChangeOtp();
   const changeEmail = useChangeEmail();
 
+  // Step-Up Security (2FA & Passkeys)
+  const { data: passkeys } = usePasskeys();
+  const stepUpPasskey = useStepUpPasskey();
+  const { data: mfaStatus } = useQuery({
+    queryKey: ["2fa-status"],
+    queryFn: async () => {
+      const res =
+        await api.get<
+          ApiResponse<{ is_enabled: boolean; remaining_backup_codes: number }>
+        >("/auth/2fa/status");
+      return res.data.data;
+    },
+    enabled: mounted,
+  });
+
+  const hasPasskey = (passkeys?.length ?? 0) > 0;
+  const hasTOTP = Boolean(mfaStatus?.is_enabled);
+  const needsStepUp = hasPasskey || hasTOTP;
+
   const user = fetchedUser ?? storeUser;
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -83,6 +106,8 @@ export default function ProfilePage() {
   const [otpSent, setOtpSent] = useState(false);
   const [otp, setOtp] = useState("");
   const [resendCooldown, setResendCooldown] = useState(0);
+  const [emailOtpVerified, setEmailOtpVerified] = useState(false);
+  const [stepUpMfaCode, setStepUpMfaCode] = useState("");
 
   // Password change modal state
   const [isPasswordModalOpen, setIsPasswordModalOpen] = useState(false);
@@ -123,6 +148,12 @@ export default function ProfilePage() {
 
   const userInitial = user.name?.charAt(0)?.toUpperCase() || "U";
   const displayAvatar = previewUrl || user.profile_picture || undefined;
+
+  const isEmailActionPending =
+    sendEmailOtp.isPending ||
+    verifyEmailOtp.isPending ||
+    changeEmail.isPending ||
+    stepUpPasskey.isPending;
 
   const handleAvatarChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -169,6 +200,8 @@ export default function ProfilePage() {
     setOtpSent(false);
     setOtp("");
     setResendCooldown(0);
+    setEmailOtpVerified(false);
+    setStepUpMfaCode("");
   };
 
   const handleEmailModalOpenChange = (open: boolean) => {
@@ -205,6 +238,26 @@ export default function ProfilePage() {
     );
   };
 
+  const submitFinalEmailChange = (stepUpData: {
+    mfa_code?: string;
+    passkey_challenge_id?: string;
+    passkey_assertion?: unknown;
+  }) => {
+    changeEmail.mutate(
+      {
+        email: user.email,
+        new_email: newEmail,
+        ...stepUpData,
+      } as Parameters<typeof changeEmail.mutate>[0],
+      {
+        onSuccess: () => {
+          setIsEmailModalOpen(false);
+          resetEmailModalState();
+        },
+      },
+    );
+  };
+
   const handleVerifyAndSaveEmail = (e: React.FormEvent) => {
     e.preventDefault();
     const trimmedOtp = otp.trim();
@@ -217,18 +270,34 @@ export default function ProfilePage() {
       { email: newEmail, otp: trimmedOtp },
       {
         onSuccess: () => {
-          changeEmail.mutate(
-            { email: user.email, new_email: newEmail },
-            {
-              onSuccess: () => {
-                setIsEmailModalOpen(false);
-                resetEmailModalState();
-              },
-            },
-          );
+          if (!needsStepUp) {
+            submitFinalEmailChange({});
+            return;
+          }
+          setEmailOtpVerified(true);
         },
       },
     );
+  };
+
+  const handleEmailStepUpWithPasskey = () => {
+    stepUpPasskey.mutate(
+      { isProtected: true },
+      {
+        onSuccess: (passkeyData) => {
+          submitFinalEmailChange(passkeyData);
+        },
+        onError: (err) => {
+          toast.error(err.message);
+        },
+      },
+    );
+  };
+
+  const handleEmailStepUpWithCode = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (stepUpMfaCode.trim().length < 6) return;
+    submitFinalEmailChange({ mfa_code: stepUpMfaCode.trim() });
   };
 
   const resetPasswordModalState = () => {
@@ -280,9 +349,6 @@ export default function ProfilePage() {
       },
     );
   };
-
-  const isEmailActionPending =
-    sendEmailOtp.isPending || verifyEmailOtp.isPending || changeEmail.isPending;
 
   return (
     <div className="mx-auto max-w-3xl space-y-6 px-4 py-8 sm:px-6">
@@ -450,7 +516,7 @@ export default function ProfilePage() {
       {/* Security & Change Password Card */}
       <Card>
         <CardHeader>
-          <CardTitle>Password & Security</CardTitle>
+          <CardTitle>Password &amp; Security</CardTitle>
           <CardDescription>
             Update your account password to keep your account secure.
           </CardDescription>
@@ -476,15 +542,17 @@ export default function ProfilePage() {
         </CardContent>
       </Card>
 
-      {/* Change Email OTP Modal */}
+      {/* Change Email OTP & Step-Up Verification Modal */}
       <Dialog open={isEmailModalOpen} onOpenChange={handleEmailModalOpenChange}>
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
             <DialogTitle>Change Email Address</DialogTitle>
             <DialogDescription>
-              {otpSent
-                ? `Enter the 6-digit verification code sent to ${newEmail}.`
-                : "Enter your new email address. We will send a verification OTP to confirm ownership."}
+              {!otpSent
+                ? "Enter your new email address. We will send a verification OTP to confirm ownership."
+                : !emailOtpVerified
+                  ? `Enter the 6-digit verification code sent to ${newEmail}.`
+                  : "Complete two-factor verification to confirm your identity."}
             </DialogDescription>
           </DialogHeader>
 
@@ -528,7 +596,7 @@ export default function ProfilePage() {
                 </Button>
               </DialogFooter>
             </form>
-          ) : (
+          ) : !emailOtpVerified ? (
             <form onSubmit={handleVerifyAndSaveEmail} className="space-y-4">
               <div className="space-y-2">
                 <div className="flex items-center justify-between">
@@ -602,10 +670,105 @@ export default function ProfilePage() {
                   ) : (
                     <CheckCircle2 className="h-4 w-4" />
                   )}
-                  Verify & Update
+                  {needsStepUp ? "Verify OTP & Continue" : "Verify & Update"}
                 </Button>
               </DialogFooter>
             </form>
+          ) : (
+            <div className="space-y-4">
+              <div className="rounded-lg border bg-muted/40 p-3 text-xs text-muted-foreground">
+                New email OTP verified. Please verify using{" "}
+                {hasPasskey && hasTOTP
+                  ? "your Passkey or Authenticator code"
+                  : hasPasskey
+                    ? "your Passkey"
+                    : "your Authenticator code"}{" "}
+                to update your email to{" "}
+                <span className="font-medium text-foreground">{newEmail}</span>.
+              </div>
+
+              {hasPasskey && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  className="w-full gap-2"
+                  disabled={isEmailActionPending}
+                  onClick={handleEmailStepUpWithPasskey}
+                >
+                  {stepUpPasskey.isPending ? (
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  ) : (
+                    <Fingerprint className="h-4 w-4" />
+                  )}
+                  Verify with Passkey
+                </Button>
+              )}
+
+              {hasPasskey && hasTOTP && (
+                <div className="relative my-1">
+                  <div className="absolute inset-0 flex items-center">
+                    <span className="w-full border-t" />
+                  </div>
+                  <div className="relative flex justify-center text-[11px] uppercase">
+                    <span className="bg-background px-2 text-muted-foreground">
+                      Or use code
+                    </span>
+                  </div>
+                </div>
+              )}
+
+              {hasTOTP && (
+                <form
+                  onSubmit={handleEmailStepUpWithCode}
+                  className="space-y-3"
+                >
+                  <div className="space-y-1.5">
+                    <Label htmlFor="stepup-mfa-code">
+                      Authenticator or Backup Code
+                    </Label>
+                    <Input
+                      id="stepup-mfa-code"
+                      type="text"
+                      maxLength={9}
+                      value={stepUpMfaCode}
+                      onChange={(e) =>
+                        setStepUpMfaCode(e.target.value.toUpperCase())
+                      }
+                      placeholder="000000 or A1B2-C3D4"
+                      disabled={isEmailActionPending}
+                      className="text-center font-mono tracking-widest"
+                      autoFocus={!hasPasskey}
+                    />
+                  </div>
+                  <Button
+                    type="submit"
+                    className="w-full gap-2"
+                    disabled={
+                      isEmailActionPending || stepUpMfaCode.trim().length < 6
+                    }
+                  >
+                    {changeEmail.isPending ? (
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                    ) : (
+                      <CheckCircle2 className="h-4 w-4" />
+                    )}
+                    Confirm &amp; Update Email
+                  </Button>
+                </form>
+              )}
+
+              <DialogFooter>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => handleEmailModalOpenChange(false)}
+                  disabled={isEmailActionPending}
+                >
+                  Cancel
+                </Button>
+              </DialogFooter>
+            </div>
           )}
         </DialogContent>
       </Dialog>

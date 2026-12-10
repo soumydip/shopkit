@@ -15,16 +15,22 @@ import (
 	"golang.org/x/crypto/bcrypt"
 )
 
+// MFASetupResponse contains the secret and provisioning URL used to configure MFA.
+//
 type MFASetupResponse struct {
 	Secret     string `json:"secret"`
 	OTPAuthURL string `json:"otpauth_url"`
 }
 
+// MFAStatusResponse reports MFA status and the number of remaining backup codes.
+//
 type MFAStatusResponse struct {
 	IsEnabled            bool `json:"is_enabled"`
 	RemainingBackupCodes int  `json:"remaining_backup_codes"`
 }
 
+// generateBackupCodes generates backup codes.
+//
 func generateBackupCodes(count int) (plain []string, hashed []string, err error) {
 	plain = make([]string, 0, count)
 	hashed = make([]string, 0, count)
@@ -47,7 +53,8 @@ func generateBackupCodes(count int) (plain []string, hashed []string, err error)
 	return plain, hashed, nil
 }
 
-// GetMFAStatus returns current 2FA status for profile UI
+// GetMFAStatus retrieves mfastatus.
+//
 func (s *AuthService) GetMFAStatus(ctx context.Context, userID uuid.UUID) (*MFAStatusResponse, error) {
 	var isEnabled bool
 	var codes []string
@@ -67,7 +74,8 @@ func (s *AuthService) GetMFAStatus(ctx context.Context, userID uuid.UUID) (*MFAS
 	}, nil
 }
 
-// SetupMFA generates a TOTP secret & otpauth URL (does not enable until verified)
+// SetupMFA sets up mfa.
+//
 func (s *AuthService) SetupMFA(ctx context.Context, userID uuid.UUID, email string) (*MFASetupResponse, error) {
 	var alreadyEnabled bool
 	_ = s.db.QueryRow(ctx, `SELECT is_enabled FROM user_mfa WHERE user_id = $1`, userID).Scan(&alreadyEnabled)
@@ -107,7 +115,8 @@ func (s *AuthService) SetupMFA(ctx context.Context, userID uuid.UUID, email stri
 	}, nil
 }
 
-// EnableMFA verifies the 6-digit TOTP code, enables 2FA, and returns 8 one-time backup codes
+// EnableMFA enables mfa.
+//
 func (s *AuthService) EnableMFA(ctx context.Context, userID uuid.UUID, code string) ([]string, error) {
 	var secret string
 	var isEnabled bool
@@ -145,7 +154,8 @@ func (s *AuthService) EnableMFA(ctx context.Context, userID uuid.UUID, code stri
 	return plainCodes, nil
 }
 
-// VerifyMFACode checks either a 6-digit TOTP code or consumes a one-time backup code
+// VerifyMFACode verifies mfacode.
+//
 func (s *AuthService) VerifyMFACode(ctx context.Context, userID uuid.UUID, inputCode string) (bool, error) {
 	var secret string
 	var isEnabled bool
@@ -180,7 +190,8 @@ func (s *AuthService) VerifyMFACode(ctx context.Context, userID uuid.UUID, input
 	return false, nil
 }
 
-// DisableMFA verifies code and turns off 2FA
+// DisableMFA disables mfa.
+//
 func (s *AuthService) DisableMFA(ctx context.Context, userID uuid.UUID, code string) error {
 	valid, err := s.VerifyMFACode(ctx, userID, code)
 	if err != nil {
@@ -197,7 +208,8 @@ func (s *AuthService) DisableMFA(ctx context.Context, userID uuid.UUID, code str
 	return nil
 }
 
-// RegenerateBackupCodes generates 8 fresh backup codes after verifying current TOTP
+// RegenerateBackupCodes replaces the user backup codes after verifying the current code.
+//
 func (s *AuthService) RegenerateBackupCodes(ctx context.Context, userID uuid.UUID, code string) ([]string, error) {
 	var secret string
 	var isEnabled bool
@@ -224,7 +236,8 @@ func (s *AuthService) RegenerateBackupCodes(ctx context.Context, userID uuid.UUI
 	return plainCodes, nil
 }
 
-// Login Challenge Helpers (Redis TTL: 5 min)
+// CreateMFALoginChallenge creates mfalogin challenge.
+//
 func (s *AuthService) CreateMFALoginChallenge(ctx context.Context, userID uuid.UUID) (string, error) {
 	token, err := randomToken()
 	if err != nil {
@@ -236,6 +249,8 @@ func (s *AuthService) CreateMFALoginChallenge(ctx context.Context, userID uuid.U
 	return token, nil
 }
 
+// ConsumeMFALoginChallenge consumes mfalogin challenge.
+//
 func (s *AuthService) ConsumeMFALoginChallenge(ctx context.Context, token string) (uuid.UUID, error) {
 	val, err := s.rdb.GetDel(ctx, "mfa:challenge:"+token).Result()
 	if err != nil {
@@ -244,6 +259,8 @@ func (s *AuthService) ConsumeMFALoginChallenge(ctx context.Context, token string
 	return uuid.Parse(val)
 }
 
+// PeekMFALoginChallenge reads mfalogin challenge.
+//
 func (s *AuthService) PeekMFALoginChallenge(ctx context.Context, token string) (uuid.UUID, error) {
 	val, err := s.rdb.Get(ctx, "mfa:challenge:"+strings.TrimSpace(token)).Result()
 	if err != nil {

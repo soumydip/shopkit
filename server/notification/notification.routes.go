@@ -8,6 +8,8 @@ import (
 	"golang.org/x/time/rate"
 )
 
+// RegisterNotificationRoutes registers notification routes.
+//
 func RegisterNotificationRoutes(
 	v1 *gin.RouterGroup,
 	otpController *OTPController,

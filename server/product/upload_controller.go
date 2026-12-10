@@ -1,5 +1,4 @@
 package product
-
 import (
 	"Shopkit/global"
 	"context"
@@ -16,6 +15,7 @@ import (
 	"github.com/go-ozzo/ozzo-validation/v4/is"
 )
 
+
 const (
 	maxImageSize   = 5 << 20 // 5MB
 	maxUploadFiles = 5
@@ -28,21 +28,29 @@ var allowedImageMIMEs = map[string]bool{
 	"image/gif":  true,
 }
 
+// DeleteImageReq represents a request for delete image.
+//
 type DeleteImageReq struct {
 	URL string `json:"url"`
 }
 
+// Validate checks the receiver fields and reports validation errors.
+//
 func (r DeleteImageReq) Validate() error {
 	return validation.ValidateStruct(&r,
 		validation.Field(&r.URL, validation.Required, is.URL),
 	)
 }
 
+// UploadController handles HTTP requests for upload.
+//
 type UploadController struct {
 	cld     *global.CloudinaryService
 	deleter ImageDeleter
 }
 
+// NewUploadController creates upload controller.
+//
 func NewUploadController(cld *global.CloudinaryService, deleter ImageDeleter) *UploadController {
 	return &UploadController{
 		cld:     cld,
@@ -50,6 +58,21 @@ func NewUploadController(cld *global.CloudinaryService, deleter ImageDeleter) *U
 	}
 }
 
+// UploadImages uploads product images.
+//
+//	@Summary Upload Images
+//	@Description Uploads product images.
+//	@Tags Media
+//	@Accept multipart/form-data
+//	@Produce json
+//	@Param images formData file true "Image files"
+//	@Param type query string false "Upload destination type"
+//	@Success 200 {object} global.SuccessResponse "Successful response"
+//	@Failure 400 {object} global.ErrorResponse "Invalid request"
+//	@Failure 401 {object} global.ErrorResponse "Authentication required or request unauthorized"
+//	@Failure 500 {object} global.ErrorResponse "Internal server error"
+//	@Security CookieAuth
+//	@Router /manage/upload [post]
 func (ctrl *UploadController) UploadImages(c *gin.Context) {
 	uploadType := c.DefaultQuery("type", "product")
 	folder := "shopkit/products"
@@ -143,6 +166,20 @@ func (ctrl *UploadController) UploadImages(c *gin.Context) {
 	})
 }
 
+// DeleteImage deletes an uploaded product image.
+//
+//	@Summary Delete Image
+//	@Description Deletes an uploaded product image.
+//	@Tags Media
+//	@Accept json
+//	@Produce json
+//	@Param request body DeleteImageReq true "Image URL to delete"
+//	@Success 200 {object} global.SuccessResponse "Successful response"
+//	@Failure 400 {object} global.ErrorResponse "Invalid request"
+//	@Failure 401 {object} global.ErrorResponse "Authentication required or request unauthorized"
+//	@Failure 500 {object} global.ErrorResponse "Internal server error"
+//	@Security CookieAuth
+//	@Router /manage/upload [delete]
 func (ctrl *UploadController) DeleteImage(c *gin.Context) {
 	var req DeleteImageReq
 	if err := c.ShouldBindJSON(&req); err != nil {
@@ -175,6 +212,8 @@ func (ctrl *UploadController) DeleteImage(c *gin.Context) {
 	global.SendSuccess(c, http.StatusOK, "Image scheduled for deletion", nil)
 }
 
+// validateImageContent validates image content.
+//
 func validateImageContent(fh *multipart.FileHeader) error {
 	file, err := fh.Open()
 	if err != nil {

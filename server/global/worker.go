@@ -16,17 +16,23 @@ const (
 	maxJobRetries     = 3
 )
 
+// ImageCleanupJob represents image cleanup job data.
+//
 type ImageCleanupJob struct {
 	PublicID string `json:"public_id"`
 	Attempts int    `json:"attempts"`
 }
 
+// BackgroundWorker represents background worker data.
+//
 type BackgroundWorker struct {
 	rdb *redis.Client
 	cld *CloudinaryService
 	wg  sync.WaitGroup
 }
 
+// NewBackgroundWorker creates background worker.
+//
 func NewBackgroundWorker(rdb *redis.Client, cld *CloudinaryService) *BackgroundWorker {
 	return &BackgroundWorker{
 		rdb: rdb,
@@ -34,6 +40,8 @@ func NewBackgroundWorker(rdb *redis.Client, cld *CloudinaryService) *BackgroundW
 	}
 }
 
+// EnqueueImageDelete queues image delete.
+//
 func (w *BackgroundWorker) EnqueueImageDelete(ctx context.Context, publicID string) error {
 	if publicID == "" || w.rdb == nil {
 		return nil
@@ -50,6 +58,8 @@ func (w *BackgroundWorker) EnqueueImageDelete(ctx context.Context, publicID stri
 	return w.rdb.LPush(ctx, imageCleanupQueue, payload).Err()
 }
 
+// Start starts background image-deletion workers.
+//
 func (w *BackgroundWorker) Start(ctx context.Context, concurrency int) {
 	if w.rdb == nil || w.cld == nil {
 		log.Println("BackgroundWorker skipped: Redis or Cloudinary client is nil")
@@ -66,6 +76,8 @@ func (w *BackgroundWorker) Start(ctx context.Context, concurrency int) {
 	log.Printf("Started %d background image cleanup workers", concurrency)
 }
 
+// runWorker processes queued image-deletion jobs until the context is cancelled.
+//
 func (w *BackgroundWorker) runWorker(ctx context.Context, workerID int) {
 	defer w.wg.Done()
 
@@ -109,6 +121,8 @@ func (w *BackgroundWorker) runWorker(ctx context.Context, workerID int) {
 	}
 }
 
+// Stop stops the background worker and waits for active jobs.
+//
 func (w *BackgroundWorker) Stop() {
 	w.wg.Wait()
 	log.Println("Background workers stopped gracefully")

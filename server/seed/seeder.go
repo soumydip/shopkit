@@ -22,6 +22,8 @@ import (
 	"github.com/joho/godotenv"
 )
 
+// DummyProduct represents dummy product data.
+//
 type DummyProduct struct {
 	ID                 int      `json:"id"`
 	Title              string   `json:"title"`
@@ -39,6 +41,8 @@ type DummyProduct struct {
 	Images             []string `json:"images"`
 }
 
+// DummyResponse represents the response for dummy.
+//
 type DummyResponse struct {
 	Products []DummyProduct `json:"products"`
 }
@@ -84,6 +88,8 @@ var fullCategoryGroups = map[string][]string{
 	},
 }
 
+// main runs the database seeder.
+//
 func main() {
 	_ = godotenv.Load()
 	ctx := context.Background()
@@ -231,12 +237,16 @@ func main() {
 	fmt.Printf("\nCatalog seeding complete! New products added: %d\n", totalInserted)
 }
 
+// productExists checks whether a product with the given SKU already exists.
+//
 func productExists(ctx context.Context, db *pgxpool.Pool, slug string) bool {
 	var exists bool
 	_ = db.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM products WHERE slug = $1)`, slug).Scan(&exists)
 	return exists
 }
 
+// getDefaultSellerID returns the ID of the default seller used by the seeder.
+//
 func getDefaultSellerID(ctx context.Context, db *pgxpool.Pool) (uuid.UUID, error) {
 	var id uuid.UUID
 	query := `
@@ -249,6 +259,8 @@ func getDefaultSellerID(ctx context.Context, db *pgxpool.Pool) (uuid.UUID, error
 	return id, err
 }
 
+// getOrCreateCategory returns the matching category, creating it when necessary.
+//
 func getOrCreateCategory(
 	ctx context.Context,
 	db *pgxpool.Pool,
@@ -277,6 +289,8 @@ func getOrCreateCategory(
 	return existingID, err
 }
 
+// insertProduct creates a product with the supplied seed data.
+//
 func insertProduct(
 	ctx context.Context,
 	db *pgxpool.Pool,
@@ -358,6 +372,8 @@ func insertProduct(
 	return cmd.RowsAffected() > 0, nil
 }
 
+// uploadRemoteImageToCloudinary downloads a remote image and uploads it to Cloudinary.
+//
 func uploadRemoteImageToCloudinary(
 	ctx context.Context,
 	client *http.Client,
@@ -398,6 +414,8 @@ func uploadRemoteImageToCloudinary(
 	return uploadRes.SecureURL, nil
 }
 
+// slugify converts text into a URL-friendly slug.
+//
 func slugify(input string) string {
 	s := strings.ToLower(strings.TrimSpace(input))
 	reg := regexp.MustCompile(`[^a-z0-9]+`)
@@ -405,6 +423,8 @@ func slugify(input string) string {
 	return strings.Trim(s, "-")
 }
 
+// formatTitle formats text as a display title.
+//
 func formatTitle(slug string) string {
 	parts := strings.Split(slug, "-")
 	for i, part := range parts {

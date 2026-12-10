@@ -13,6 +13,8 @@ import (
 
 var ErrUserBlocked = errors.New("account is blocked by admin")
 
+// SessionInfo contains details about session.
+//
 type SessionInfo struct {
 	UserID          uuid.UUID
 	SessionID       uuid.UUID
@@ -20,6 +22,8 @@ type SessionInfo struct {
 	NewRefreshToken string
 }
 
+// AuthProvider exposes authentication operations required by middleware.
+//
 type AuthProvider interface {
 	VerifyAccessToken(tokenStr string) (*SessionInfo, error)
 	IsSessionRevoked(ctx context.Context, sessionID uuid.UUID) (bool, error)
@@ -27,12 +31,16 @@ type AuthProvider interface {
 	RefreshSession(ctx context.Context, rawRefreshToken string) (string, *SessionInfo, error)
 }
 
+// ClearRefreshCookie clears refresh cookie.
+//
 func ClearRefreshCookie(c *gin.Context) {
 	isProd := gin.Mode() == gin.ReleaseMode
 	c.SetSameSite(http.SameSiteLaxMode)	
 	c.SetCookie("refresh_token", "", -1, "/", "", isProd, true)
 }
 
+// AuthMiddleware returns middleware that authenticates requests and refreshes sessions.
+//
 func AuthMiddleware(provider AuthProvider) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		ctx := c.Request.Context()
@@ -117,7 +125,8 @@ func AuthMiddleware(provider AuthProvider) gin.HandlerFunc {
 	}
 }
 
-// RequireRole is a middleware that checks if the user has one of the allowed roles.
+// RequireRole requires role.
+//
 func RequireRole(allowedRoles ...string) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		rawRole, exists := c.Get("role")

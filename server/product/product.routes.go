@@ -8,6 +8,8 @@ import (
 	"golang.org/x/time/rate"
 )
 
+// RegisterProductRoutes registers product routes.
+//
 func RegisterProductRoutes(
 	v1 *gin.RouterGroup,
 	authProvider global.AuthProvider,

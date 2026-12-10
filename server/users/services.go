@@ -29,6 +29,8 @@ const (
 var ErrInvalidCursor = errors.New("invalid cursor")
 var ErrUserNotFound = errors.New("user not found")
 
+// sortSpec represents sort spec data.
+//
 type sortSpec struct{ expr, cast string }
 
 var sortSpecs = map[string]sortSpec{
@@ -37,15 +39,21 @@ var sortSpecs = map[string]sortSpec{
 	"created_at": {"u.created_at", "timestamptz"},
 }
 
+// UserManagementService provides operations for user management.
+//
 type UserManagementService struct {
 	pg  *pgxpool.Pool
 	rds *redis.Client
 }
 
+// NewUserManagementService creates user management service.
+//
 func NewUserManagementService(pg *pgxpool.Pool, rds *redis.Client) *UserManagementService {
 	return &UserManagementService{pg: pg, rds: rds}
 }
 
+// normalize normalizes user-list filters and pagination defaults.
+//
 func (p *ListUsersParams) normalize() {
 	if p.Limit <= 0 {
 		p.Limit = defaultPageSize
@@ -62,6 +70,8 @@ func (p *ListUsersParams) normalize() {
 	p.Search = strings.TrimSpace(p.Search)
 }
 
+// ListUsers lists users.
+//
 func (s *UserManagementService) ListUsers(ctx context.Context, p ListUsersParams) (*UsersPage, error) {
 	p.normalize()
 
@@ -90,6 +100,8 @@ func (s *UserManagementService) ListUsers(ctx context.Context, p ListUsersParams
 	return page, nil
 }
 
+// queryPageIDs queries page ids.
+//
 func (s *UserManagementService) queryPageIDs(ctx context.Context, p ListUsersParams) (ids, keys []string, err error) {
 	spec := sortSpecs[p.SortBy]
 	dir, cmp := "ASC", ">"
@@ -152,6 +164,8 @@ func (s *UserManagementService) queryPageIDs(ctx context.Context, p ListUsersPar
 	return ids, keys, rows.Err()
 }
 
+// loadUsers loads users.
+//
 func (s *UserManagementService) loadUsers(ctx context.Context, ids []string) ([]AdminUser, error) {
 	if len(ids) == 0 {
 		return []AdminUser{}, nil
@@ -203,6 +217,8 @@ func (s *UserManagementService) loadUsers(ctx context.Context, ids []string) ([]
 	return out, nil
 }
 
+// fetchUsersFromDB fetches users from db.
+//
 func (s *UserManagementService) fetchUsersFromDB(ctx context.Context, ids []string) (map[string]AdminUser, error) {
 	const query = `
 		SELECT u.id::text, u.full_name, u.email, u.role::text, u.is_blocked, u.lock_until,
@@ -237,6 +253,8 @@ func (s *UserManagementService) fetchUsersFromDB(ctx context.Context, ids []stri
 	return out, rows.Err()
 }
 
+// SetBlocked sets blocked.
+//
 func (s *UserManagementService) SetBlocked(ctx context.Context, userID uuid.UUID, blocked bool) error {
 	tx, err := s.pg.Begin(ctx)
 	if err != nil {
@@ -275,6 +293,8 @@ func (s *UserManagementService) SetBlocked(ctx context.Context, userID uuid.UUID
 	return nil
 }
 
+// LockUser locks user.
+//
 func (s *UserManagementService) LockUser(ctx context.Context, userID uuid.UUID, until time.Time) error {
 	if !until.After(time.Now()) {
 		return errors.New("lock time must be in the future")
@@ -311,6 +331,8 @@ func (s *UserManagementService) LockUser(ctx context.Context, userID uuid.UUID, 
 	return nil
 }
 
+// UnlockUser unlocks user.
+//
 func (s *UserManagementService) UnlockUser(ctx context.Context, userID uuid.UUID) error {
 	tag, err := s.pg.Exec(ctx,
 		`UPDATE users SET lock_until = NULL WHERE id = $1::uuid AND deleted_at IS NULL`,
@@ -331,6 +353,8 @@ func (s *UserManagementService) UnlockUser(ctx context.Context, userID uuid.UUID
 	return nil
 }
 
+// UpdateRole updates role.
+//
 func (s *UserManagementService) UpdateRole(ctx context.Context, userID uuid.UUID, role string) error {
 	tag, err := s.pg.Exec(ctx,
 		`UPDATE users SET role = $2::user_role WHERE id = $1::uuid AND deleted_at IS NULL`,
@@ -345,20 +369,28 @@ func (s *UserManagementService) UpdateRole(ctx context.Context, userID uuid.UUID
 	return nil
 }
 
+// InvalidateUser invalidates user.
+//
 func (s *UserManagementService) InvalidateUser(ctx context.Context, userID uuid.UUID) {
 	id := userID.String()
 	_ = s.rds.Del(ctx, userCacheKeyPref+id, profileCacheKeyPref+id).Err()
 }
 
+// escapeLike escapes like.
+//
 func escapeLike(s string) string {
 	return strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(s)
 }
 
+// encodeCursor encodes cursor.
+//
 func encodeCursor(c cursor) string {
 	b, _ := json.Marshal(c)
 	return base64.RawURLEncoding.EncodeToString(b)
 }
 
+// decodeCursor decodes cursor.
+//
 func decodeCursor(s string) (cursor, error) {
 	var c cursor
 	b, err := base64.RawURLEncoding.DecodeString(s)

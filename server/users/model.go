@@ -8,6 +8,8 @@ import (
 	validation "github.com/go-ozzo/ozzo-validation/v4"
 )
 
+// AdminUser represents admin user data.
+//
 type AdminUser struct {
 	ID         uuid.UUID     `json:"id"`
 	Name       string        `json:"name"`
@@ -22,18 +24,26 @@ type AdminUser struct {
 
 // ---------- requests ----------
 
+// BlockUserReq represents a request for block user.
+//
 type BlockUserReq struct {
-	IsBlocked *bool `json:"is_blocked"` // *bool: false (unblock) যেন "খালি" না ধরা হয়
+	IsBlocked *bool `json:"is_blocked"` // *bool: false (unblock) so nil is not treated as an empty value
 }
 
+// LockUserReq represents a request for lock user.
+//
 type LockUserReq struct {
 	Until time.Time `json:"until"`
 }
 
+// UpdateRoleReq represents a request for update role.
+//
 type UpdateRoleReq struct {
 	Role string `json:"role"`
 }
 
+// ListUsersParams represents list users params data.
+//
 type ListUsersParams struct {
 	Limit   int    `form:"limit"`
 	Cursor  string `form:"cursor"`
@@ -46,12 +56,16 @@ type ListUsersParams struct {
 
 // ---------- responses ----------
 
+// UsersPage represents users page data.
+//
 type UsersPage struct {
 	Users      []AdminUser `json:"users"`
 	NextCursor string      `json:"next_cursor,omitempty"`
 	HasMore    bool        `json:"has_more"`
 }
 
+// cursor represents cursor data.
+//
 type cursor struct {
 	SortBy string `json:"s"`
 	Order  string `json:"o"`
@@ -61,6 +75,8 @@ type cursor struct {
 
 // ---------- validation ----------
 
+// ValidateListUsersParams validates list users params.
+//
 func ValidateListUsersParams(p ListUsersParams) error {
 	return validation.ValidateStruct(&p,
 		validation.Field(&p.Limit, validation.Min(1), validation.Max(30)),
@@ -71,12 +87,16 @@ func ValidateListUsersParams(p ListUsersParams) error {
 	)
 }
 
+// ValidateBlockUserReq validates block user req.
+//
 func ValidateBlockUserReq(req BlockUserReq) error {
 	return validation.ValidateStruct(&req,
 		validation.Field(&req.IsBlocked, validation.NotNil),
 	)
 }
 
+// ValidateLockUserReq validates lock user req.
+//
 func ValidateLockUserReq(req LockUserReq) error {
 	return validation.ValidateStruct(&req,
 		validation.Field(&req.Until,
@@ -86,6 +106,8 @@ func ValidateLockUserReq(req LockUserReq) error {
 	)
 }
 
+// ValidateUpdateRoleReq validates update role req.
+//
 func ValidateUpdateRoleReq(req UpdateRoleReq) error {
 	return validation.ValidateStruct(&req,
 		validation.Field(&req.Role, validation.Required, validation.In("customer", "seller", "admin")),

@@ -29,12 +29,16 @@ var (
 	ErrEmailNotVerified   = errors.New("google email is not verified")
 )
 
+// GoogleConfig contains settings used for Google OAuth.
+//
 type GoogleConfig struct {
 	ClientID     string
 	ClientSecret string
 	RedirectURL  string
 }
 
+// GoogleService manages Google OAuth authentication and account linking.
+//
 type GoogleService struct {
 	auth     *AuthService
 	rdb      *redis.Client
@@ -42,6 +46,8 @@ type GoogleService struct {
 	verifier *oidc.IDTokenVerifier
 }
 
+// NewGoogleService creates google service.
+//
 func NewGoogleService(ctx context.Context, auth *AuthService, rdb *redis.Client, cfg GoogleConfig) (*GoogleService, error) {
 	provider, err := oidc.NewProvider(ctx, "https://accounts.google.com")
 	if err != nil {
@@ -61,11 +67,15 @@ func NewGoogleService(ctx context.Context, auth *AuthService, rdb *redis.Client,
 	}, nil
 }
 
+// pendingAuth represents pending auth data.
+//
 type pendingAuth struct {
 	Verifier string `json:"v"`
 	Nonce    string `json:"n"`
 }
 
+// randomToken generates a cryptographically random token.
+//
 func randomToken() (string, error) {
 	b := make([]byte, 32)
 	if _, err := rand.Read(b); err != nil {
@@ -74,6 +84,8 @@ func randomToken() (string, error) {
 	return base64.RawURLEncoding.EncodeToString(b), nil
 }
 
+// AuthURL builds the Google OAuth authorization URL and state value.
+//
 func (s *GoogleService) AuthURL(ctx context.Context) (authURL, state string, err error) {
 	state, err = randomToken()
 	if err != nil {
@@ -101,6 +113,8 @@ func (s *GoogleService) AuthURL(ctx context.Context) (authURL, state string, err
 	return authURL, state, nil
 }
 
+// Login authenticates a user through Google OAuth.
+//
 func (s *GoogleService) Login(ctx context.Context, state, cookieState, code, userAgent, ip, devicesId string) (*LoginOutcome, error) {
 	profile, err := s.VerifyOAuthProfile(ctx, state, cookieState, code)
 	if err != nil {
@@ -110,7 +124,8 @@ func (s *GoogleService) Login(ctx context.Context, state, cookieState, code, use
 	return s.auth.LoginWithGoogle(ctx, *profile, userAgent, ip, devicesId)
 }
 
-// VerifyOAuthProfile exchanges code using PKCE & verifies OIDC ID token without creating a login session
+// VerifyOAuthProfile verifies oauth profile.
+//
 func (s *GoogleService) VerifyOAuthProfile(ctx context.Context, state, cookieState, code string) (*GoogleProfile, error) {
 	if state == "" || code == "" || cookieState == "" || cookieState != state {
 		return nil, ErrGoogleInvalidState
@@ -162,6 +177,8 @@ func (s *GoogleService) VerifyOAuthProfile(ctx context.Context, state, cookieSta
 	}, nil
 }
 
+// LoginWithGoogle authenticates with google.
+//
 func (s *AuthService) LoginWithGoogle(ctx context.Context, p GoogleProfile, userAgent, ip, devicesId string) (*LoginOutcome, error) {
 	if !p.EmailVerified {
 		return nil, ErrEmailNotVerified
@@ -195,7 +212,7 @@ func (s *AuthService) LoginWithGoogle(ctx context.Context, p GoogleProfile, user
 		}
 
 	case errors.Is(err, pgx.ErrNoRows):
-		// ইমেইলটি আগে থেকেই রেজিস্টার্ড কি না চেক করুন (অটো-লিংকিং প্রতিরোধ)
+		// Prevent automatic account linking when the email is already registered.
 		var existingID uuid.UUID
 		checkErr := tx.QueryRow(ctx, `
 			SELECT id FROM users WHERE email = $1 AND deleted_at IS NULL`,
@@ -209,7 +226,7 @@ func (s *AuthService) LoginWithGoogle(ctx context.Context, p GoogleProfile, user
 			return nil, checkErr
 		}
 
-		// একদম নতুন ইউজার হলে অ্যাকাউন্ট ও Google identity তৈরি করুন
+		// Create an account and Google identity for a new user.
 		user = User{
 			ID:       uuid.NewV7(),
 			Name:     p.Name,
@@ -241,7 +258,7 @@ func (s *AuthService) LoginWithGoogle(ctx context.Context, p GoogleProfile, user
 		return nil, err
 	}
 
-	// সেশন তৈরির আগেই 2FA চালু আছে কি না চেক করুন
+	// Check whether 2FA is enabled before creating a session.
 	mfaStatus, err := s.GetMFAStatus(ctx, user.ID)
 	if err != nil {
 		return nil, fmt.Errorf("failed to check MFA status: %w", err)

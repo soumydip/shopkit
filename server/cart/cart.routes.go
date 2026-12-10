@@ -8,6 +8,8 @@ import (
 	"golang.org/x/time/rate"
 )
 
+// RegisterCartRoutes registers cart routes.
+//
 func RegisterCartRoutes(v1 *gin.RouterGroup, authProvider global.AuthProvider, cartCtrl *CartController) {
 	cartMutationLimit := global.CustomRateLimit(global.BucketRule{
 		Rate:  rate.Every(1500 * time.Millisecond),

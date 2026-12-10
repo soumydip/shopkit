@@ -8,6 +8,8 @@ import (
 	"github.com/go-ozzo/ozzo-validation/v4/is"
 )
 
+// Category represents category data.
+//
 type Category struct {
 	ID          uuid.UUID  `json:"id"`
 	ParentID    *uuid.UUID `json:"parent_id,omitempty"`
@@ -20,6 +22,8 @@ type Category struct {
 	UpdatedAt   time.Time  `json:"updated_at"`
 }
 
+// Product represents product data.
+//
 type Product struct {
 	ID            uuid.UUID      `json:"id"`
 	CategoryID    uuid.UUID      `json:"category_id"`
@@ -39,11 +43,15 @@ type Product struct {
 	CreatedAt     time.Time      `json:"created_at"`
 	UpdatedAt     time.Time      `json:"updated_at"`
 }
+// CachedProductList represents cached product list data.
+//
 type CachedProductList struct {
 	Products []Product `json:"products"`
 	Total    int64     `json:"total"`
 }
 
+// ProductCursor represents product cursor data.
+//
 type ProductCursor struct {
 	ID        uuid.UUID `json:"id"`
 	CreatedAt time.Time `json:"created_at,omitempty"`
@@ -51,6 +59,8 @@ type ProductCursor struct {
 	Rating    float64   `json:"rating,omitempty"`
 }
 
+// ProductFilterQuery represents product filter query data.
+//
 type ProductFilterQuery struct {
 	Cursor     string  `form:"cursor"`
 	Limit      int     `form:"limit"`
@@ -62,17 +72,23 @@ type ProductFilterQuery struct {
 	InStock    bool    `form:"in_stock"`
 	SortBy     string  `form:"sort_by"`
 }
+// BrandFacet represents brand facet data.
+//
 type BrandFacet struct {
 	Name  string `json:"name"`
 	Count int64  `json:"count"`
 }
 
+// CursorProductResponse represents the response for cursor product.
+//
 type CursorProductResponse struct {
 	Products   []Product `json:"products"`
 	NextCursor string    `json:"next_cursor,omitempty"`
 	HasMore    bool      `json:"has_more"`
 }
 
+// CreateCategoryReq represents a request for create category.
+//
 type CreateCategoryReq struct {
 	ParentID    *string `json:"parent_id"`
 	Name        string  `json:"name"`
@@ -80,6 +96,8 @@ type CreateCategoryReq struct {
 	ImageURL    string  `json:"image_url"`
 }
 
+// Validate checks the receiver fields and reports validation errors.
+//
 func (r CreateCategoryReq) Validate() error {
 	return validation.ValidateStruct(&r,
 		validation.Field(&r.ParentID, validation.NilOrNotEmpty, is.UUID),
@@ -88,6 +106,8 @@ func (r CreateCategoryReq) Validate() error {
 	)
 }
 
+// UpdateCategoryReq represents a request for update category.
+//
 type UpdateCategoryReq struct {
 	ParentID    *string `json:"parent_id"`
 	Name        *string `json:"name"`
@@ -96,6 +116,8 @@ type UpdateCategoryReq struct {
 	IsActive    *bool   `json:"is_active"`
 }
 
+// Validate checks the receiver fields and reports validation errors.
+//
 func (r UpdateCategoryReq) Validate() error {
 	return validation.ValidateStruct(&r,
 		validation.Field(&r.ParentID, validation.NilOrNotEmpty, is.UUID),
@@ -104,6 +126,8 @@ func (r UpdateCategoryReq) Validate() error {
 	)
 }
 
+// CreateProductReq represents a request for create product.
+//
 type CreateProductReq struct {
 	CategoryID    string         `json:"category_id"`
 	Name          string         `json:"name"`
@@ -116,6 +140,8 @@ type CreateProductReq struct {
 	Attributes    map[string]any `json:"attributes"`
 }
 
+// Validate checks the receiver fields and reports validation errors.
+//
 func (r CreateProductReq) Validate() error {
 	return validation.ValidateStruct(&r,
 		validation.Field(&r.CategoryID, validation.Required, is.UUID),
@@ -131,6 +157,8 @@ func (r CreateProductReq) Validate() error {
 	)
 }
 
+// UpdateProductReq represents a request for update product.
+//
 type UpdateProductReq struct {
 	CategoryID    *string        `json:"category_id"`
 	Name          *string        `json:"name"`
@@ -144,6 +172,8 @@ type UpdateProductReq struct {
 	IsActive      *bool          `json:"is_active"`
 }
 
+// Validate checks the receiver fields and reports validation errors.
+//
 func (r UpdateProductReq) Validate() error {
 	return validation.ValidateStruct(&r,
 		validation.Field(&r.CategoryID, validation.NilOrNotEmpty, is.UUID),

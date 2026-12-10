@@ -7,6 +7,8 @@ import (
 	"uuid"
 )
 
+// StartExpiredOrderWorker starts expired order worker.
+//
 func (s *OrderService) StartExpiredOrderWorker(ctx context.Context) {
 	ticker := time.NewTicker(2 * time.Minute)
 
@@ -27,6 +29,8 @@ func (s *OrderService) StartExpiredOrderWorker(ctx context.Context) {
 	}()
 }
 
+// processExpiredUnpaidOrders cancels expired unpaid orders and restores reserved inventory.
+//
 func (s *OrderService) processExpiredUnpaidOrders(ctx context.Context) {
 	rows, err := s.db.Query(ctx, `
 		SELECT id

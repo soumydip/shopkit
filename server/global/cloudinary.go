@@ -17,10 +17,14 @@ import (
 
 var cloudinaryVersionRegex = regexp.MustCompile(`^v\d+$`)
 
+// CloudinaryService provides operations for cloudinary.
+//
 type CloudinaryService struct {
 	cld *cloudinary.Cloudinary
 }
 
+// NewCloudinaryService creates cloudinary service.
+//
 func NewCloudinaryService() (*CloudinaryService, error) {
 	if cldURL := strings.TrimSpace(os.Getenv("CLOUDINARY_URL")); cldURL != "" {
 		cld, err := cloudinary.NewFromURL(cldURL)
@@ -48,7 +52,8 @@ func NewCloudinaryService() (*CloudinaryService, error) {
 	return &CloudinaryService{cld: cld}, nil
 }
 
-// UploadImage uploads a single image to Cloudinary and returns the secure URL of the uploaded image.
+// UploadImage uploads one image to Cloudinary and returns its secure URL.
+//
 func (s *CloudinaryService) UploadImage(ctx context.Context, file io.Reader, folder string) (string, error) {
 	if folder == "" {
 		folder = "shopkit/products"
@@ -78,6 +83,8 @@ func (s *CloudinaryService) UploadImage(ctx context.Context, file io.Reader, fol
 	return "", fmt.Errorf("cloudinary returned empty URL")
 }
 
+// DeleteImage deletes image.
+//
 func (s *CloudinaryService) DeleteImage(ctx context.Context, publicID string) error {
 	publicID = strings.TrimSpace(publicID)
 	if publicID == "" {
@@ -107,6 +114,8 @@ func (s *CloudinaryService) DeleteImage(ctx context.Context, publicID string) er
 	return nil
 }
 
+// DeleteImageByURL deletes image by url.
+//
 func (s *CloudinaryService) DeleteImageByURL(ctx context.Context, imageURL string) error {
 	publicID, err := ExtractCloudinaryPublicID(imageURL)
 	if err != nil {
@@ -115,6 +124,8 @@ func (s *CloudinaryService) DeleteImageByURL(ctx context.Context, imageURL strin
 	return s.DeleteImage(ctx, publicID)
 }
 
+// ExtractCloudinaryPublicID extracts cloudinary public id.
+//
 func ExtractCloudinaryPublicID(imageURL string) (string, error) {
 	parsedURL, err := url.Parse(imageURL)
 	if err != nil {
@@ -148,13 +159,16 @@ func ExtractCloudinaryPublicID(imageURL string) (string, error) {
 	return publicID, nil
 }
 
+// uploadResult represents upload result data.
+//
 type uploadResult struct {
 	index int
 	url   string
 	err   error
 }
 
-// Bulk Upload Images to Cloudinary in Parallel
+// UploadImagesParallel uploads images concurrently and returns their secure URLs.
+//
 func (s *CloudinaryService) UploadImagesParallel(ctx context.Context, files []io.Reader, folder string) ([]string, error) {
 	if len(files) == 0 {
 		return []string{}, nil
@@ -207,10 +221,14 @@ func (s *CloudinaryService) UploadImagesParallel(ctx context.Context, files []io
 
 
 
+// UploadProfileImage uploads a profile image to Cloudinary.
+//
 func (s *CloudinaryService) UploadProfileImage(ctx context.Context, file io.Reader) (string, error) {
 	return s.UploadImage(ctx, file, "shopkit/profile")
 }
 
+// DeleteProfileImage deletes profile image.
+//
 func (s *CloudinaryService) DeleteProfileImage(ctx context.Context, publicID string) error {
 	return s.DeleteImage(ctx, publicID)
 }

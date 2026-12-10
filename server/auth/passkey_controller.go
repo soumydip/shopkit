@@ -1,5 +1,4 @@
 package auth
-
 import (
 	"Shopkit/global"
 	"bytes"
@@ -14,7 +13,20 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// GET /api/v1/auth/passkeys
+
+// GetPasskeys lists passkeys registered to the authenticated user.
+//
+//	@Summary Get Passkeys
+//	@Description Lists passkeys registered to the authenticated user.
+//	@Tags Authentication
+//	@Accept json
+//	@Produce json
+//	@Success 200 {object} global.SuccessResponse "Successful response"
+//	@Failure 400 {object} global.ErrorResponse "Invalid request"
+//	@Failure 401 {object} global.ErrorResponse "Authentication required or request unauthorized"
+//	@Failure 500 {object} global.ErrorResponse "Internal server error"
+//	@Security CookieAuth
+//	@Router /auth/passkeys [get]
 func (c *AuthController) GetPasskeys(ctx *gin.Context) {
 	userID := ctx.MustGet("userID").(uuid.UUID)
 	items, err := c.service.ListPasskeys(ctx.Request.Context(), userID)
@@ -25,7 +37,20 @@ func (c *AuthController) GetPasskeys(ctx *gin.Context) {
 	global.SendSuccess(ctx, http.StatusOK, "Passkeys retrieved", gin.H{"passkeys": items})
 }
 
-// DELETE /api/v1/auth/passkeys/:id (Passkey বা 2FA কোড দিয়ে ভেরিফাই করে রিমুভ করবে)
+// DeletePasskey deletes a registered passkey after step-up verification.
+//
+//	@Summary Delete Passkey
+//	@Description Deletes a registered passkey after step-up verification.
+//	@Tags Authentication
+//	@Accept json
+//	@Produce json
+//	@Param id path string true "Passkey identifier"
+//	@Success 200 {object} global.SuccessResponse "Successful response"
+//	@Failure 400 {object} global.ErrorResponse "Invalid request"
+//	@Failure 401 {object} global.ErrorResponse "Authentication required or request unauthorized"
+//	@Failure 500 {object} global.ErrorResponse "Internal server error"
+//	@Security CookieAuth
+//	@Router /auth/passkeys/{id} [delete]
 func (c *AuthController) DeletePasskey(ctx *gin.Context) {
 	userID := ctx.MustGet("userID").(uuid.UUID)
 	passkeyID, err := uuid.Parse(ctx.Param("id"))
@@ -57,7 +82,19 @@ func (c *AuthController) DeletePasskey(ctx *gin.Context) {
 	global.SendSuccess(ctx, http.StatusOK, "Passkey removed")
 }
 
-// POST /api/v1/auth/passkeys/register/begin
+// BeginPasskeyRegister creates options for registering a passkey.
+//
+//	@Summary Begin Passkey Register
+//	@Description Creates options for registering a passkey.
+//	@Tags Authentication
+//	@Accept json
+//	@Produce json
+//	@Success 200 {object} global.SuccessResponse "Successful response"
+//	@Failure 400 {object} global.ErrorResponse "Invalid request"
+//	@Failure 401 {object} global.ErrorResponse "Authentication required or request unauthorized"
+//	@Failure 500 {object} global.ErrorResponse "Internal server error"
+//	@Security CookieAuth
+//	@Router /auth/passkeys/register/begin [post]
 func (c *AuthController) BeginPasskeyRegister(ctx *gin.Context) {
 	userID := ctx.MustGet("userID").(uuid.UUID)
 	options, err := c.service.BeginPasskeyRegistration(ctx.Request.Context(), userID)
@@ -68,7 +105,21 @@ func (c *AuthController) BeginPasskeyRegister(ctx *gin.Context) {
 	global.SendSuccess(ctx, http.StatusOK, "Passkey registration challenge created", options)
 }
 
-// POST /api/v1/auth/passkeys/register/finish
+// FinishPasskeyRegister verifies and saves a new passkey credential.
+//
+//	@Summary Finish Passkey Register
+//	@Description Verifies and saves a new passkey credential.
+//	@Tags Authentication
+//	@Accept json
+//	@Produce json
+//	@Param request body object true "WebAuthn credential creation response"
+//	@Param X-Passkey-Name header string false "Optional passkey device name"
+//	@Success 201 {object} global.SuccessResponse "Successful response"
+//	@Failure 400 {object} global.ErrorResponse "Invalid request"
+//	@Failure 401 {object} global.ErrorResponse "Authentication required or request unauthorized"
+//	@Failure 500 {object} global.ErrorResponse "Internal server error"
+//	@Security CookieAuth
+//	@Router /auth/passkeys/register/finish [post]
 func (c *AuthController) FinishPasskeyRegister(ctx *gin.Context) {
 	userID := ctx.MustGet("userID").(uuid.UUID)
 	deviceName := ctx.GetHeader("X-Passkey-Name")
@@ -97,7 +148,18 @@ func (c *AuthController) FinishPasskeyRegister(ctx *gin.Context) {
 	global.SendSuccess(ctx, http.StatusCreated, "Passkey registered successfully", info)
 }
 
-// POST /api/v1/auth/passkeys/login/begin (Public)
+// BeginPasskeyLogin creates a challenge for discoverable passkey sign-in.
+//
+//	@Summary Begin Passkey Login
+//	@Description Creates a challenge for discoverable passkey sign-in.
+//	@Tags Authentication
+//	@Accept json
+//	@Produce json
+//	@Success 200 {object} global.SuccessResponse "Successful response"
+//	@Failure 400 {object} global.ErrorResponse "Invalid request"
+//	@Failure 401 {object} global.ErrorResponse "Authentication required or request unauthorized"
+//	@Failure 500 {object} global.ErrorResponse "Internal server error"
+//	@Router /auth/passkeys/login/begin [post]
 func (c *AuthController) BeginPasskeyLogin(ctx *gin.Context) {
 	options, challengeID, err := c.service.BeginPasskeyLogin(ctx.Request.Context())
 	if err != nil {
@@ -110,7 +172,21 @@ func (c *AuthController) BeginPasskeyLogin(ctx *gin.Context) {
 	})
 }
 
-// POST /api/v1/auth/passkeys/login/finish (Public)
+// FinishPasskeyLogin verifies a passkey assertion and starts a session.
+//
+//	@Summary Finish Passkey Login
+//	@Description Verifies a passkey assertion and starts a session.
+//	@Tags Authentication
+//	@Accept json
+//	@Produce json
+//	@Param request body object true "WebAuthn credential assertion response"
+//	@Param X-Passkey-Challenge header string true "Passkey login challenge ID"
+//	@Param X-Device-ID header string false "Optional device identifier"
+//	@Success 200 {object} global.SuccessResponse "Successful response"
+//	@Failure 400 {object} global.ErrorResponse "Invalid request"
+//	@Failure 401 {object} global.ErrorResponse "Authentication required or request unauthorized"
+//	@Failure 500 {object} global.ErrorResponse "Internal server error"
+//	@Router /auth/passkeys/login/finish [post]
 func (c *AuthController) FinishPasskeyLogin(ctx *gin.Context) {
 	challengeID := ctx.GetHeader("X-Passkey-Challenge")
 	if challengeID == "" {

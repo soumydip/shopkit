@@ -8,6 +8,8 @@ import (
 	"golang.org/x/time/rate"
 )
 
+// RegisterUserManagementRoutes registers user management routes.
+//
 func RegisterUserManagementRoutes(
 	v1 *gin.RouterGroup,
 	authProvider global.AuthProvider,

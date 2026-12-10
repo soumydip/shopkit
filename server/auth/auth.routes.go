@@ -8,6 +8,8 @@ import (
 	"golang.org/x/time/rate"
 )
 
+// RegisterAuthRoutes registers auth routes.
+//
 func RegisterAuthRoutes(v1 *gin.RouterGroup, ctrl *AuthController, service *AuthService) {
 	strictAuthLimit := global.CustomRateLimit(global.BucketRule{
 		Rate:  rate.Every(time.Minute),

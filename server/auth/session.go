@@ -13,6 +13,8 @@ import (
 	"github.com/redis/go-redis/v9"
 )
 
+// CachedSession represents cached session data.
+//
 type CachedSession struct {
 	UserID          uuid.UUID `json:"user_id"`
 	SessionID       uuid.UUID `json:"session_id"`
@@ -20,6 +22,8 @@ type CachedSession struct {
 	NewRefreshToken string    `json:"-"`
 }
 
+// GracePeriodPayload represents grace period payload data.
+//
 type GracePeriodPayload struct {
 	AccessToken     string    `json:"access_token"`
 	NewRefreshToken string    `json:"new_refresh_token"`
@@ -28,6 +32,8 @@ type GracePeriodPayload struct {
 	Role            UserRole  `json:"role"`
 }
 
+// createSession creates and stores a user session and its tokens.
+//
 func (s *AuthService) createSession(
 	ctx context.Context,
 	userID uuid.UUID,
@@ -119,6 +125,8 @@ func (s *AuthService) createSession(
 	return accessToken, rawRefreshToken, nil
 }
 
+// RefreshAccessToken refreshes access token.
+//
 func (s *AuthService) RefreshAccessToken(ctx context.Context, rawRefreshToken string) (string, *CachedSession, error) {
 	oldTokenHash := hashRefreshToken(rawRefreshToken)
 	oldRedisKey := "refresh_token:" + oldTokenHash
@@ -240,6 +248,8 @@ func (s *AuthService) RefreshAccessToken(ctx context.Context, rawRefreshToken st
 	return newAccessToken, &sessionData, nil
 }
 
+// RevokeSession revokes session.
+//
 func (s *AuthService) RevokeSession(ctx context.Context, sessionID uuid.UUID) error {
 	var tokenHash string
 	query := `
@@ -265,6 +275,8 @@ func (s *AuthService) RevokeSession(ctx context.Context, sessionID uuid.UUID) er
 	return err
 }
 
+// RevokeAllUserSessions revokes all user sessions.
+//
 func (s *AuthService) RevokeAllUserSessions(ctx context.Context, userID uuid.UUID) error {
 	query := `
 		UPDATE sessions

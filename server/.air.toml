@@ -6,12 +6,13 @@ testdata_dir = "testdata"
 tmp_dir = "tmp"
 
 [build]
+  pre_cmd = ["swag init"]
+  cmd = "go build -o ./tmp/main.exe ."
+  bin = "tmp\\main.exe"
+  exclude_dir = ["assets", "tmp", "vendor", "testdata", "docs"]
   args_bin = []
-  bin = "./tmp/main"
-  cmd = "go build -o ./tmp/main ."
   delay = 1000
   entrypoint = ["./tmp/main"]
-  exclude_dir = ["assets", "tmp", "vendor", "testdata"]
   exclude_file = []
   exclude_regex = ["_test.go"]
   exclude_unchanged = false
@@ -26,7 +27,6 @@ tmp_dir = "tmp"
   poll = false
   poll_interval = 0
   post_cmd = []
-  pre_cmd = []
   rerun = false
   rerun_delay = 500
   send_interrupt = false

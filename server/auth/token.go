@@ -11,6 +11,8 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 )
 
+// AccessClaims represents access claims data.
+//
 type AccessClaims struct {
 	UserID    uuid.UUID `json:"user_id"`
 	SessionID uuid.UUID `json:"session_id"`
@@ -18,6 +20,8 @@ type AccessClaims struct {
 	jwt.RegisteredClaims
 }
 
+// generateAccessToken generates access token.
+//
 func (s *AuthService) generateAccessToken(userID, sessionID uuid.UUID, role UserRole) (string, error) {
 	now := time.Now()
 	claims := AccessClaims{
@@ -35,6 +39,8 @@ func (s *AuthService) generateAccessToken(userID, sessionID uuid.UUID, role User
 	return token.SignedString([]byte(s.jwtSecret))
 }
 
+// verifyAccessToken verifies access token.
+//
 func (s *AuthService) verifyAccessToken(tokenStr string) (*AccessClaims, error) {
 	token, err := jwt.ParseWithClaims(tokenStr, &AccessClaims{}, func(t *jwt.Token) (any, error) {
 		if _, ok := t.Method.(*jwt.SigningMethodHMAC); !ok {
@@ -54,6 +60,8 @@ func (s *AuthService) verifyAccessToken(tokenStr string) (*AccessClaims, error) 
 	return claims, nil
 }
 
+// generateRefreshToken generates refresh token.
+//
 func generateRefreshToken() (rawToken string, tokenHash string, err error) {
 	b := make([]byte, 32)
 	if _, err := rand.Read(b); err != nil {
@@ -66,6 +74,8 @@ func generateRefreshToken() (rawToken string, tokenHash string, err error) {
 	return rawToken, tokenHash, nil
 }
 
+// hashRefreshToken hashes refresh token.
+//
 func hashRefreshToken(rawToken string) string {
 	hash := sha256.Sum256([]byte(rawToken))
 	return hex.EncodeToString(hash[:])

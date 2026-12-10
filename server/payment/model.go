@@ -8,6 +8,8 @@ import (
 	"github.com/go-ozzo/ozzo-validation/v4/is"
 )
 
+// Payment represents payment data.
+//
 type Payment struct {
 	ID               uuid.UUID `json:"id"`
 	OrderID          uuid.UUID `json:"order_id"`
@@ -23,16 +25,22 @@ type Payment struct {
 	UpdatedAt        time.Time `json:"updated_at"`
 }
 
+// CreatePaymentOrderReq represents a request for create payment order.
+//
 type CreatePaymentOrderReq struct {
 	OrderID string `json:"order_id"`
 }
 
+// Validate checks the receiver fields and reports validation errors.
+//
 func (r CreatePaymentOrderReq) Validate() error {
 	return validation.ValidateStruct(&r,
 		validation.Field(&r.OrderID, validation.Required, is.UUID),
 	)
 }
 
+// CreatePaymentOrderRes represents the response for create payment order.
+//
 type CreatePaymentOrderRes struct {
 	PaymentID       uuid.UUID `json:"payment_id"`
 	OrderID         uuid.UUID `json:"order_id"`
@@ -44,6 +52,8 @@ type CreatePaymentOrderRes struct {
 	Currency        string    `json:"currency"`
 }
 
+// VerifyPaymentReq represents a request for verify payment.
+//
 type VerifyPaymentReq struct {
 	OrderID           string `json:"order_id"`
 	RazorpayOrderID   string `json:"razorpay_order_id"`
@@ -51,6 +61,8 @@ type VerifyPaymentReq struct {
 	RazorpaySignature string `json:"razorpay_signature"`
 }
 
+// Validate checks the receiver fields and reports validation errors.
+//
 func (r VerifyPaymentReq) Validate() error {
 	return validation.ValidateStruct(&r,
 		validation.Field(&r.OrderID, validation.Required, is.UUID),

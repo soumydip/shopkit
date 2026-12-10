@@ -1,5 +1,4 @@
 package auth
-
 import (
 	"Shopkit/global"
 	"Shopkit/notification"
@@ -16,8 +15,11 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+
 const oauthCookie = "oauth_state"
 
+// setRefreshTokenCookie sets the refresh token cookie.
+//
 func setRefreshTokenCookie(ctx *gin.Context, refreshToken string) {
 	isProd := gin.Mode() == gin.ReleaseMode
 
@@ -33,6 +35,8 @@ func setRefreshTokenCookie(ctx *gin.Context, refreshToken string) {
 	)
 }
 
+// setAccessTokenCookie sets the access token cookie.
+//
 func setAccessTokenCookie(ctx *gin.Context, accessToken string) {
 	isProd := gin.Mode() == gin.ReleaseMode
 
@@ -48,9 +52,13 @@ func setAccessTokenCookie(ctx *gin.Context, accessToken string) {
 	)
 }
 
+// EventPublisher publishes realtime events for a user.
+//
 type EventPublisher interface {
 	PublishUserEvent(userID uuid.UUID, eventType string, payload any)
 }
+// AuthController handles HTTP requests for auth.
+//
 type AuthController struct {
 	service        *AuthService
 	otpService     *notification.OTPService
@@ -60,6 +68,8 @@ type AuthController struct {
 	sseHub         EventPublisher
 }
 
+// NewAuthController creates an authentication controller and initializes its upload service.
+//
 func NewAuthController(
 	service *AuthService,
 	otpService *notification.OTPService,
@@ -76,10 +86,25 @@ func NewAuthController(
 	}
 }
 
+// oauthFailRedirect redirects to the frontend with an OAuth error.
+//
 func (c *AuthController) oauthFailRedirect(ctx *gin.Context, code string) {
 	ctx.Redirect(http.StatusFound, c.frontendURL+"/login?error="+url.QueryEscape(code))
 }
 
+// Register creates an account after email verification and starts a session.
+//
+//	@Summary Register
+//	@Description Creates an account after email verification and starts a session.
+//	@Tags Authentication
+//	@Accept json
+//	@Produce json
+//	@Param request body RegisterReq true "Registration request"
+//	@Success 201 {object} global.SuccessResponse "Successful response"
+//	@Failure 400 {object} global.ErrorResponse "Invalid request"
+//	@Failure 401 {object} global.ErrorResponse "Authentication required or request unauthorized"
+//	@Failure 500 {object} global.ErrorResponse "Internal server error"
+//	@Router /auth/register [post]
 func (c *AuthController) Register(ctx *gin.Context) {
 	var req RegisterReq
 	req.DeviceID = ctx.GetHeader("X-Device-ID")
@@ -156,6 +181,19 @@ func (c *AuthController) Register(ctx *gin.Context) {
 	})
 }
 
+// Login authenticates credentials and returns a session or an MFA challenge.
+//
+//	@Summary Login
+//	@Description Authenticates credentials and returns a session or an MFA challenge.
+//	@Tags Authentication
+//	@Accept json
+//	@Produce json
+//	@Param request body LoginReq true "Login credentials"
+//	@Success 200 {object} global.SuccessResponse "Successful response"
+//	@Failure 400 {object} global.ErrorResponse "Invalid request"
+//	@Failure 401 {object} global.ErrorResponse "Authentication required or request unauthorized"
+//	@Failure 500 {object} global.ErrorResponse "Internal server error"
+//	@Router /auth/login [post]
 func (c *AuthController) Login(ctx *gin.Context) {
 	var req LoginReq
 	req.DeviceID = ctx.GetHeader("X-Device-ID")
@@ -209,7 +247,7 @@ func (c *AuthController) Login(ctx *gin.Context) {
 		return
 	}
 
-	// যদি ইউজারের 2FA চালু থাকে, তবে কুকি সেট না করে mfa_token পাঠাবে
+	// Return an MFA challenge without setting session cookies when 2FA is enabled.
 	if outcome.Requires2FA {
 		global.SendSuccess(ctx, http.StatusOK, "Two-factor verification required", gin.H{
 			"requires_2fa": true,
@@ -218,7 +256,7 @@ func (c *AuthController) Login(ctx *gin.Context) {
 		return
 	}
 
-	// 2FA চালু না থাকলে সরাসরি সেশন কুকি এবং ইউজার ডেটা পাঠাবে
+	// Set session cookies and return user data when 2FA is disabled.
 	setRefreshTokenCookie(ctx, outcome.RefreshToken)
 	setAccessTokenCookie(ctx, outcome.AccessToken)
 
@@ -236,6 +274,8 @@ func (c *AuthController) Login(ctx *gin.Context) {
 	global.SendSuccess(ctx, http.StatusOK, "Login successful", resData)
 }
 
+// setOAuthStateCookie sets the OAuth state cookie.
+//
 func setOAuthStateCookie(ctx *gin.Context, value string, maxAge int) {
 	isProd := gin.Mode() == gin.ReleaseMode
 
@@ -251,6 +291,18 @@ func setOAuthStateCookie(ctx *gin.Context, value string, maxAge int) {
 	)
 }
 
+// GoogleLogin starts Google OAuth sign-in and returns the authorization URL.
+//
+//	@Summary Google Login
+//	@Description Starts Google OAuth sign-in and returns the authorization URL.
+//	@Tags Authentication
+//	@Accept json
+//	@Produce json
+//	@Success 200 {object} global.SuccessResponse "Successful response"
+//	@Failure 400 {object} global.ErrorResponse "Invalid request"
+//	@Failure 401 {object} global.ErrorResponse "Authentication required or request unauthorized"
+//	@Failure 500 {object} global.ErrorResponse "Internal server error"
+//	@Router /auth/OAuth/google [post]
 func (c *AuthController) GoogleLogin(ctx *gin.Context) {
 	if c.googleService == nil {
 		global.SendError(ctx, http.StatusServiceUnavailable, "Google login is currently disabled")
@@ -269,6 +321,20 @@ func (c *AuthController) GoogleLogin(ctx *gin.Context) {
 	})
 }
 
+// GoogleCallback handles the Google OAuth callback and redirects to the frontend.
+//
+//	@Summary Google Callback
+//	@Description Handles the Google OAuth callback and redirects to the frontend.
+//	@Tags Authentication
+//	@Accept json
+//	@Produce json
+//	@Param state query string false "OAuth state"
+//	@Param code query string false "Authorization code"
+//	@Success 200 {object} global.SuccessResponse "Successful response"
+//	@Failure 400 {object} global.ErrorResponse "Invalid request"
+//	@Failure 401 {object} global.ErrorResponse "Authentication required or request unauthorized"
+//	@Failure 500 {object} global.ErrorResponse "Internal server error"
+//	@Router /auth/OAuth/google/callback [get]
 func (c *AuthController) GoogleCallback(ctx *gin.Context) {
 	if c.googleService == nil {
 		c.oauthFailRedirect(ctx, "disabled")
@@ -356,6 +422,19 @@ func (c *AuthController) GoogleCallback(ctx *gin.Context) {
 	ctx.Redirect(http.StatusFound, c.frontendURL+"/")
 }
 
+// GetProfile returns the authenticated user profile.
+//
+//	@Summary Get Profile
+//	@Description Returns the authenticated user profile.
+//	@Tags Authentication
+//	@Accept json
+//	@Produce json
+//	@Success 200 {object} global.SuccessResponse "Successful response"
+//	@Failure 400 {object} global.ErrorResponse "Invalid request"
+//	@Failure 401 {object} global.ErrorResponse "Authentication required or request unauthorized"
+//	@Failure 500 {object} global.ErrorResponse "Internal server error"
+//	@Security CookieAuth
+//	@Router /auth/me [get]
 func (c *AuthController) GetProfile(ctx *gin.Context) {
 	rawUserID, exists := ctx.Get("userID")
 	if !exists {
@@ -373,6 +452,19 @@ func (c *AuthController) GetProfile(ctx *gin.Context) {
 	global.SendSuccess(ctx, http.StatusOK, "User profile fetched successfully", userData)
 }
 
+// LogoutAll revokes all sessions for the authenticated user.
+//
+//	@Summary Logout All
+//	@Description Revokes all sessions for the authenticated user.
+//	@Tags Authentication
+//	@Accept json
+//	@Produce json
+//	@Success 200 {object} global.SuccessResponse "Successful response"
+//	@Failure 400 {object} global.ErrorResponse "Invalid request"
+//	@Failure 401 {object} global.ErrorResponse "Authentication required or request unauthorized"
+//	@Failure 500 {object} global.ErrorResponse "Internal server error"
+//	@Security CookieAuth
+//	@Router /auth/logout-all [post]
 func (ctrl *AuthController) LogoutAll(c *gin.Context) {
 	rawUserID, exists := c.Get("userID")
 	if !exists {
@@ -391,6 +483,19 @@ func (ctrl *AuthController) LogoutAll(c *gin.Context) {
 	global.SendSuccess(c, http.StatusOK, "All sessions revoked successfully")
 }
 
+// Logout revokes the current session and clears authentication cookies.
+//
+//	@Summary Logout
+//	@Description Revokes the current session and clears authentication cookies.
+//	@Tags Authentication
+//	@Accept json
+//	@Produce json
+//	@Success 200 {object} global.SuccessResponse "Successful response"
+//	@Failure 400 {object} global.ErrorResponse "Invalid request"
+//	@Failure 401 {object} global.ErrorResponse "Authentication required or request unauthorized"
+//	@Failure 500 {object} global.ErrorResponse "Internal server error"
+//	@Security CookieAuth
+//	@Router /auth/logout [post]
 func (ctrl *AuthController) Logout(c *gin.Context) {
 	rawSessionID, exists := c.Get("sessionID")
 	if !exists {
@@ -410,6 +515,19 @@ func (ctrl *AuthController) Logout(c *gin.Context) {
 	global.SendSuccess(c, http.StatusOK, "Session revoked successfully")
 }
 
+// ResetPassword resets a password after email OTP and step-up verification.
+//
+//	@Summary Reset Password
+//	@Description Resets a password after email OTP and step-up verification.
+//	@Tags Authentication
+//	@Accept json
+//	@Produce json
+//	@Param request body object true "Password reset and verification data"
+//	@Success 200 {object} global.SuccessResponse "Successful response"
+//	@Failure 400 {object} global.ErrorResponse "Invalid request"
+//	@Failure 401 {object} global.ErrorResponse "Authentication required or request unauthorized"
+//	@Failure 500 {object} global.ErrorResponse "Internal server error"
+//	@Router /auth/reset-password [post]
 func (ctrl *AuthController) ResetPassword(c *gin.Context) {
 	var req struct {
 		ResetPasswordReq
@@ -443,6 +561,20 @@ func (ctrl *AuthController) ResetPassword(c *gin.Context) {
 	global.SendSuccess(c, http.StatusOK, "Password reset successfully")
 }
 
+// ChangePassword changes the authenticated user password.
+//
+//	@Summary Change Password
+//	@Description Changes the authenticated user password.
+//	@Tags Authentication
+//	@Accept json
+//	@Produce json
+//	@Param request body UpdateUserPasswordReq true "Password change request"
+//	@Success 200 {object} global.SuccessResponse "Successful response"
+//	@Failure 400 {object} global.ErrorResponse "Invalid request"
+//	@Failure 401 {object} global.ErrorResponse "Authentication required or request unauthorized"
+//	@Failure 500 {object} global.ErrorResponse "Internal server error"
+//	@Security CookieAuth
+//	@Router /auth/change-password [put]
 func (ctrl *AuthController) ChangePassword(c *gin.Context) {
 	var req UpdateUserPasswordReq
 	if err := c.ShouldBindJSON(&req); err != nil {
@@ -469,6 +601,20 @@ func (ctrl *AuthController) ChangePassword(c *gin.Context) {
 	global.SendSuccess(c, http.StatusOK, "Password updated successfully")
 }
 
+// UpdateProfile updates the authenticated user profile.
+//
+//	@Summary Update Profile
+//	@Description Updates the authenticated user profile.
+//	@Tags Authentication
+//	@Accept json
+//	@Produce json
+//	@Param request body UpdateUserDetailsReq true "Profile update request"
+//	@Success 200 {object} global.SuccessResponse "Successful response"
+//	@Failure 400 {object} global.ErrorResponse "Invalid request"
+//	@Failure 401 {object} global.ErrorResponse "Authentication required or request unauthorized"
+//	@Failure 500 {object} global.ErrorResponse "Internal server error"
+//	@Security CookieAuth
+//	@Router /auth/update-profile [patch]
 func (ctrl *AuthController) UpdateProfile(c *gin.Context) {
 	var req UpdateUserDetailsReq
 	if err := c.ShouldBindJSON(&req); err != nil {
@@ -525,6 +671,19 @@ func (ctrl *AuthController) UpdateProfile(c *gin.Context) {
 	global.SendSuccess(c, http.StatusOK, "Profile updated successfully", updateUserData)
 }
 
+// GetAllSessions lists active sessions for the authenticated user.
+//
+//	@Summary Get All Sessions
+//	@Description Lists active sessions for the authenticated user.
+//	@Tags Authentication
+//	@Accept json
+//	@Produce json
+//	@Success 200 {object} global.SuccessResponse "Successful response"
+//	@Failure 400 {object} global.ErrorResponse "Invalid request"
+//	@Failure 401 {object} global.ErrorResponse "Authentication required or request unauthorized"
+//	@Failure 500 {object} global.ErrorResponse "Internal server error"
+//	@Security CookieAuth
+//	@Router /auth/sessions [get]
 func (ctrl *AuthController) GetAllSessions(c *gin.Context) {
 	rawUserID, exists := c.Get("userID")
 	if !exists {
@@ -552,6 +711,20 @@ func (ctrl *AuthController) GetAllSessions(c *gin.Context) {
 	})
 }
 
+// DeleteParticulerSession revokes one session belonging to the authenticated user.
+//
+//	@Summary Delete Particuler Session
+//	@Description Revokes one session belonging to the authenticated user.
+//	@Tags Authentication
+//	@Accept json
+//	@Produce json
+//	@Param session_id path string true "Session identifier"
+//	@Success 200 {object} global.SuccessResponse "Successful response"
+//	@Failure 400 {object} global.ErrorResponse "Invalid request"
+//	@Failure 401 {object} global.ErrorResponse "Authentication required or request unauthorized"
+//	@Failure 500 {object} global.ErrorResponse "Internal server error"
+//	@Security CookieAuth
+//	@Router /auth/sessions/{session_id} [delete]
 func (ctrl *AuthController) DeleteParticulerSession(c *gin.Context) {
 	deleteSessionId := c.Param("session_id")
 	if deleteSessionId == "" {
@@ -587,6 +760,19 @@ func (ctrl *AuthController) DeleteParticulerSession(c *gin.Context) {
 	global.SendSuccess(c, http.StatusOK, "Session deleted successfully")
 }
 
+// DeleteAllOtheerSessions revokes all sessions except the current session.
+//
+//	@Summary Delete All Otheer Sessions
+//	@Description Revokes all sessions except the current session.
+//	@Tags Authentication
+//	@Accept json
+//	@Produce json
+//	@Success 200 {object} global.SuccessResponse "Successful response"
+//	@Failure 400 {object} global.ErrorResponse "Invalid request"
+//	@Failure 401 {object} global.ErrorResponse "Authentication required or request unauthorized"
+//	@Failure 500 {object} global.ErrorResponse "Internal server error"
+//	@Security CookieAuth
+//	@Router /auth/sessions [delete]
 func (ctrl *AuthController) DeleteAllOtheerSessions(c *gin.Context) {
 	rawUserID, userExists := c.Get("userID")
 	if !userExists {
@@ -617,6 +803,20 @@ func (ctrl *AuthController) DeleteAllOtheerSessions(c *gin.Context) {
 	global.SendSuccess(c, http.StatusOK, "Other sessions deleted successfully")
 }
 
+// UpdateAvatar uploads and sets the authenticated user profile image.
+//
+//	@Summary Update Avatar
+//	@Description Uploads and sets the authenticated user profile image.
+//	@Tags Authentication
+//	@Accept multipart/form-data
+//	@Produce json
+//	@Param avatar formData file true "Profile avatar image"
+//	@Success 200 {object} global.SuccessResponse "Successful response"
+//	@Failure 400 {object} global.ErrorResponse "Invalid request"
+//	@Failure 401 {object} global.ErrorResponse "Authentication required or request unauthorized"
+//	@Failure 500 {object} global.ErrorResponse "Internal server error"
+//	@Security CookieAuth
+//	@Router /auth/update-avatar [patch]
 func (ctrl *AuthController) UpdateAvatar(c *gin.Context) {
 	rawUserID, exists := c.Get("userID")
 	if !exists {
@@ -719,6 +919,19 @@ func (ctrl *AuthController) UpdateAvatar(c *gin.Context) {
 	})
 }
 
+// ChangeEmail changes email after OTP and step-up verification.
+//
+//	@Summary Change Email
+//	@Description Changes email after OTP and step-up verification.
+//	@Tags Authentication
+//	@Accept multipart/form-data
+//	@Produce json
+//	@Success 200 {object} global.SuccessResponse "Successful response"
+//	@Failure 400 {object} global.ErrorResponse "Invalid request"
+//	@Failure 401 {object} global.ErrorResponse "Authentication required or request unauthorized"
+//	@Failure 500 {object} global.ErrorResponse "Internal server error"
+//	@Security CookieAuth
+//	@Router /auth/change-email [put]
 func (ctrl *AuthController) ChangeEmail(c *gin.Context) {
 	var req struct {
 		ChangeEmailReq
@@ -768,6 +981,19 @@ func (ctrl *AuthController) ChangeEmail(c *gin.Context) {
 	_ = ctrl.otpService.ClearVerification(c.Request.Context(), notification.EmailChange, req.NewEmail)
 	global.SendSuccess(c, http.StatusOK, "Email updated successfully", nil)
 }
+// GetConnectedIdentities lists identity providers linked to the authenticated user.
+//
+//	@Summary Get Connected Identities
+//	@Description Lists identity providers linked to the authenticated user.
+//	@Tags Authentication
+//	@Accept multipart/form-data
+//	@Produce json
+//	@Success 200 {object} global.SuccessResponse "Successful response"
+//	@Failure 400 {object} global.ErrorResponse "Invalid request"
+//	@Failure 401 {object} global.ErrorResponse "Authentication required or request unauthorized"
+//	@Failure 500 {object} global.ErrorResponse "Internal server error"
+//	@Security CookieAuth
+//	@Router /auth/identities [get]
 func (c *AuthController) GetConnectedIdentities(ctx *gin.Context) {
 	rawUserID, exists := ctx.Get("userID")
 	if !exists {
@@ -785,6 +1011,19 @@ func (c *AuthController) GetConnectedIdentities(ctx *gin.Context) {
 	global.SendSuccess(ctx, http.StatusOK, "Connected accounts retrieved successfully", data)
 }
 
+// InitiateGoogleLink starts Google OAuth account linking.
+//
+//	@Summary Initiate Google Link
+//	@Description Starts Google OAuth account linking.
+//	@Tags Authentication
+//	@Accept multipart/form-data
+//	@Produce json
+//	@Success 200 {object} global.SuccessResponse "Successful response"
+//	@Failure 400 {object} global.ErrorResponse "Invalid request"
+//	@Failure 401 {object} global.ErrorResponse "Authentication required or request unauthorized"
+//	@Failure 500 {object} global.ErrorResponse "Internal server error"
+//	@Security CookieAuth
+//	@Router /auth/link/google [get]
 func (c *AuthController) InitiateGoogleLink(ctx *gin.Context) {
 	if c.googleService == nil {
 		global.SendError(ctx, http.StatusServiceUnavailable, "Google login is currently disabled")
@@ -815,6 +1054,19 @@ func (c *AuthController) InitiateGoogleLink(ctx *gin.Context) {
 	})
 }
 
+// ConfirmOAuthLink confirms and saves a pending Google account link.
+//
+//	@Summary Confirm OAuth Link
+//	@Description Confirms and saves a pending Google account link.
+//	@Tags Authentication
+//	@Accept multipart/form-data
+//	@Produce json
+//	@Success 200 {object} global.SuccessResponse "Successful response"
+//	@Failure 400 {object} global.ErrorResponse "Invalid request"
+//	@Failure 401 {object} global.ErrorResponse "Authentication required or request unauthorized"
+//	@Failure 500 {object} global.ErrorResponse "Internal server error"
+//	@Security CookieAuth
+//	@Router /auth/link/confirm [post]
 func (c *AuthController) ConfirmOAuthLink(ctx *gin.Context) {
 	rawUserID, exists := ctx.Get("userID")
 	if !exists {
@@ -852,6 +1104,20 @@ func (c *AuthController) ConfirmOAuthLink(ctx *gin.Context) {
 	global.SendSuccess(ctx, http.StatusOK, "Google account linked successfully")
 }
 
+// UnlinkProvider removes a linked identity provider.
+//
+//	@Summary Unlink Provider
+//	@Description Removes a linked identity provider.
+//	@Tags Authentication
+//	@Accept multipart/form-data
+//	@Produce json
+//	@Param provider path string true "Identity provider"
+//	@Success 200 {object} global.SuccessResponse "Successful response"
+//	@Failure 400 {object} global.ErrorResponse "Invalid request"
+//	@Failure 401 {object} global.ErrorResponse "Authentication required or request unauthorized"
+//	@Failure 500 {object} global.ErrorResponse "Internal server error"
+//	@Security CookieAuth
+//	@Router /auth/link/{provider} [delete]
 func (c *AuthController) UnlinkProvider(ctx *gin.Context) {
 	rawUserID, exists := ctx.Get("userID")
 	if !exists {

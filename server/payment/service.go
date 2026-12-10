@@ -29,6 +29,8 @@ var (
 	ErrGatewayConfigMissing  = errors.New("razorpay credentials are not configured on server")
 )
 
+// PaymentService provides operations for payment.
+//
 type PaymentService struct {
 	db            *pgxpool.Pool
 	keyID         string
@@ -37,6 +39,8 @@ type PaymentService struct {
 	httpClient    *http.Client
 }
 
+// NewPaymentService creates payment service.
+//
 func NewPaymentService(db *pgxpool.Pool) *PaymentService {
 	return &PaymentService{
 		db:            db,
@@ -49,6 +53,8 @@ func NewPaymentService(db *pgxpool.Pool) *PaymentService {
 	}
 }
 
+// CreateRazorpayOrder creates razorpay order.
+//
 func (s *PaymentService) CreateRazorpayOrder(ctx context.Context, userID, orderID uuid.UUID) (*CreatePaymentOrderRes, error) {
 	if s.keyID == "" || s.keySecret == "" {
 		return nil, ErrGatewayConfigMissing
@@ -177,6 +183,8 @@ func (s *PaymentService) CreateRazorpayOrder(ctx context.Context, userID, orderI
 	}, nil
 }
 
+// VerifyPayment verifies payment.
+//
 func (s *PaymentService) VerifyPayment(ctx context.Context, userID uuid.UUID, req VerifyPaymentReq) (*Payment, error) {
 	if s.keySecret == "" {
 		return nil, ErrGatewayConfigMissing
@@ -259,6 +267,8 @@ func (s *PaymentService) VerifyPayment(ctx context.Context, userID uuid.UUID, re
 	return &p, nil
 }
 
+// HandleWebhook processes and validates a payment provider webhook.
+//
 func (s *PaymentService) HandleWebhook(ctx context.Context, rawBody []byte, signature, eventID string) error {
 	if s.webhookSecret == "" {
 		return ErrGatewayConfigMissing
@@ -372,6 +382,8 @@ func (s *PaymentService) HandleWebhook(ctx context.Context, rawBody []byte, sign
 	return tx.Commit(ctx)
 }
 
+// computeHMACSHA256 computes an HMAC-SHA256 digest for the supplied data.
+//
 func computeHMACSHA256(message, secret string) string {
 	mac := hmac.New(sha256.New, []byte(secret))
 	mac.Write([]byte(message))

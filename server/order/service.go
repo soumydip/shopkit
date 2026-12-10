@@ -24,11 +24,15 @@ var (
 	ErrOrderCannotBeChanged = errors.New("order cannot be cancelled or modified in its current status")
 )
 
+// OrderService provides operations for order.
+//
 type OrderService struct {
 	db  *pgxpool.Pool
 	rdb *redis.Client
 }
 
+// NewOrderService creates order service.
+//
 func NewOrderService(db *pgxpool.Pool, rdb *redis.Client) *OrderService {
 	return &OrderService{
 		db:  db,
@@ -36,12 +40,16 @@ func NewOrderService(db *pgxpool.Pool, rdb *redis.Client) *OrderService {
 	}
 }
 
+// generateOrderNumber generates order number.
+//
 func generateOrderNumber() string {
 	b := make([]byte, 3)
 	_, _ = rand.Read(b)
 	return fmt.Sprintf("ORD-%s-%s", time.Now().Format("20060102"), strings.ToUpper(hex.EncodeToString(b)))
 }
 
+// invalidateCachesAfterStockChange invalidates caches after stock change.
+//
 func (s *OrderService) invalidateCachesAfterStockChange(ctx context.Context, userID uuid.UUID, productIDs []uuid.UUID) {
 	if s.rdb == nil {
 		return
@@ -58,6 +66,8 @@ func (s *OrderService) invalidateCachesAfterStockChange(ctx context.Context, use
 	}
 }
 
+// attachItemsToOrders loads product details and attaches them to each order.
+//
 func (s *OrderService) attachItemsToOrders(ctx context.Context, orders []Order) error {
 	if len(orders) == 0 {
 		return nil
@@ -117,6 +127,8 @@ var (
 
 const MaxRazorpayOrderAmountINR = 500000.0
 
+// Checkout checks out.
+//
 func (s *OrderService) Checkout(ctx context.Context, userID uuid.UUID, req CheckoutReq) (*Order, error) {
 	tx, err := s.db.Begin(ctx)
 	if err != nil {
@@ -340,7 +352,8 @@ func (s *OrderService) Checkout(ctx context.Context, userID uuid.UUID, req Check
 	}, nil
 }
 
-// GetUserOrders customer-er sob order o tar bhetorer product details return kore
+// GetUserOrders retrieves user orders.
+//
 func (s *OrderService) GetUserOrders(ctx context.Context, userID uuid.UUID, page, limit int) ([]Order, int, error) {
 	var total int
 	if err := s.db.QueryRow(ctx, `SELECT COUNT(*) FROM orders WHERE user_id = $1`, userID).Scan(&total); err != nil {
@@ -388,6 +401,8 @@ func (s *OrderService) GetUserOrders(ctx context.Context, userID uuid.UUID, page
 	return orders, total, nil
 }
 
+// GetOrderDetails retrieves order details.
+//
 func (s *OrderService) GetOrderDetails(ctx context.Context, orderID, requesterID uuid.UUID, requesterRole string) (*Order, error) {
 	var o Order
 	var addrRaw []byte
@@ -424,14 +439,20 @@ func (s *OrderService) GetOrderDetails(ctx context.Context, orderID, requesterID
 	return &singleSlice[0], nil
 }
 
+// CancelOrder cancels an eligible order and restores its reserved stock.
+//
 func (s *OrderService) CancelOrder(ctx context.Context, orderID, userID uuid.UUID) (*Order, error) {
 	return s.changeStatusWithStockRestore(ctx, orderID, userID, "customer", "cancelled", nil)
 }
 
+// AdminUpdateOrderStatus updates an order status and applies any required stock changes.
+//
 func (s *OrderService) AdminUpdateOrderStatus(ctx context.Context, orderID, adminID uuid.UUID, req UpdateOrderStatusReq) (*Order, error) {
 	return s.changeStatusWithStockRestore(ctx, orderID, adminID, "admin", req.Status, req.PaymentStatus)
 }
 
+// changeStatusWithStockRestore updates the order status and restores stock when cancellation requires it.
+//
 func (s *OrderService) changeStatusWithStockRestore(
 	ctx context.Context,
 	orderID, actorID uuid.UUID,
@@ -534,6 +555,8 @@ func (s *OrderService) changeStatusWithStockRestore(
 	return s.GetOrderDetails(ctx, orderID, actorID, actorRole)
 }
 
+// AdminListOrders lists orders visible to the requesting administrator or seller.
+//
 func (s *OrderService) AdminListOrders(ctx context.Context, statusFilter string, page, limit int) ([]Order, int, error) {
 	whereClause := ""
 	args := []any{}

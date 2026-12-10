@@ -8,6 +8,8 @@ import (
 	"github.com/go-ozzo/ozzo-validation/v4/is"
 )
 
+// CartItemDetail represents cart item detail data.
+//
 type CartItemDetail struct {
 	ProductID      uuid.UUID `json:"product_id"`
 	Name           string    `json:"name"`
@@ -23,6 +25,8 @@ type CartItemDetail struct {
 	IsAvailable    bool      `json:"is_available"`
 }
 
+// CartResponse represents the response for cart.
+//
 type CartResponse struct {
 	Items         []CartItemDetail `json:"items"`
 	TotalItems    int              `json:"total_items"`
@@ -32,11 +36,15 @@ type CartResponse struct {
 	HasStockIssue bool             `json:"has_stock_issue"`
 }
 
+// AddToCartReq represents a request to add an item to a cart.
+//
 type AddToCartReq struct {
 	ProductID string `json:"product_id"`
 	Quantity  int    `json:"quantity"`
 }
 
+// Validate checks the receiver fields and reports validation errors.
+//
 func (r AddToCartReq) Validate() error {
 	return validation.ValidateStruct(&r,
 		validation.Field(&r.ProductID, validation.Required, is.UUID),
@@ -44,20 +52,28 @@ func (r AddToCartReq) Validate() error {
 	)
 }
 
+// UpdateCartItemReq represents a request for update cart item.
+//
 type UpdateCartItemReq struct {
 	Quantity int `json:"quantity"`
 }
 
+// Validate checks the receiver fields and reports validation errors.
+//
 func (r UpdateCartItemReq) Validate() error {
 	return validation.ValidateStruct(&r,
 		validation.Field(&r.Quantity, validation.Min(0)),
 	)
 }
 
+// AdjustCartItemReq represents a request for adjust cart item.
+//
 type AdjustCartItemReq struct {
 	Delta int `json:"delta"`
 }
 
+// Validate checks the receiver fields and reports validation errors.
+//
 func (r AdjustCartItemReq) Validate() error {
 	if r.Delta == 0 {
 		return errors.New("delta must be a non-zero integer (e.g. 1 or -1)")

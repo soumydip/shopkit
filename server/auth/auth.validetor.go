@@ -9,6 +9,8 @@ import (
 
 var indianPhoneRegex = regexp.MustCompile(`^[6-9]\d{9}$`)
 
+// RegisterValidetor registers validetor.
+//
 func (r RegisterReq) RegisterValidetor() error {
 	return validation.ValidateStruct(&r,
 		validation.Field(&r.Name,
@@ -33,6 +35,8 @@ func (r RegisterReq) RegisterValidetor() error {
 	)
 }
 
+// LoginValidetor authenticates validetor.
+//
 func (r LoginReq) LoginValidetor() error {
 	return validation.ValidateStruct(&r,
 		validation.Field(&r.Email,
@@ -45,6 +49,8 @@ func (r LoginReq) LoginValidetor() error {
 	)
 }
 
+// ChangePasswordValidetor validates a password change request.
+//
 func (r UpdateUserPasswordReq) ChangePasswordValidetor() error {
 	return validation.ValidateStruct(&r,
 		validation.Field(&r.CurrentPassword,
@@ -61,6 +67,8 @@ func (r UpdateUserPasswordReq) ChangePasswordValidetor() error {
 	)
 }
 
+// UpdateProfileValidetor updates profile validetor.
+//
 func (r UpdateUserDetailsReq) UpdateProfileValidetor() error {
 	return validation.ValidateStruct(&r,
 		validation.Field(&r.Name,
@@ -78,6 +86,8 @@ func (r UpdateUserDetailsReq) UpdateProfileValidetor() error {
 	)
 }
 
+// ValidateResetPassword validates reset password.
+//
 func (r ResetPasswordReq) ValidateResetPassword() error {
 	return validation.ValidateStruct(&r,
 		validation.Field(&r.Email,
@@ -95,6 +105,8 @@ func (r ResetPasswordReq) ValidateResetPassword() error {
 	)
 }
 
+// ValidateChangeEmail validates change email.
+//
 func (r ChangeEmailReq) ValidateChangeEmail() error {
 	return validation.ValidateStruct(&r,
 		validation.Field(&r.NewEmail,

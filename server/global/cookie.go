@@ -6,6 +6,8 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+// SetAuthCookies sets auth cookies.
+//
 func SetAuthCookies(c *gin.Context, accessToken, refreshToken string) {
 	isProd := gin.Mode() == gin.ReleaseMode
 	c.SetSameSite(http.SameSiteLaxMode)
@@ -15,6 +17,8 @@ func SetAuthCookies(c *gin.Context, accessToken, refreshToken string) {
 	}
 }
 
+// ClearAuthCookies clears auth cookies.
+//
 func ClearAuthCookies(c *gin.Context) {
 	isProd := gin.Mode() == gin.ReleaseMode
 	c.SetSameSite(http.SameSiteLaxMode)

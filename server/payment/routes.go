@@ -8,6 +8,8 @@ import (
 	"golang.org/x/time/rate"
 )
 
+// RegisterRoutes registers routes.
+//
 func RegisterRoutes(v1 *gin.RouterGroup, authProvider global.AuthProvider, payCtrl *PaymentController) {
 	webhookLimit := global.CustomRateLimit(global.BucketRule{
 		Rate:  rate.Every(50 * time.Millisecond),

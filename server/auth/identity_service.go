@@ -12,7 +12,8 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// GetConnectedMethods fetches whether the user has a password set and all linked OAuth providers
+// GetConnectedMethods retrieves connected methods.
+//
 func (s *AuthService) GetConnectedMethods(ctx context.Context, userID uuid.UUID) (*ConnectedMethodsResponse, error) {
 	var passwordHash *string
 	err := s.db.QueryRow(ctx, `SELECT password_hash FROM users WHERE id = $1`, userID).Scan(&passwordHash)
@@ -51,12 +52,14 @@ func (s *AuthService) GetConnectedMethods(ctx context.Context, userID uuid.UUID)
 	}, nil
 }
 
-// SaveOAuthLinkState stores temporary OAuth state -> userID mapping in Redis (10 min TTL)
+// SaveOAuthLinkState saves oauth link state.
+//
 func (s *AuthService) SaveOAuthLinkState(ctx context.Context, state string, userID uuid.UUID) error {
 	return s.rdb.Set(ctx, "oauth_link_state:"+state, userID.String(), 10*time.Minute).Err()
 }
 
-// ConsumeOAuthLinkState atomically retrieves and deletes the userID for an OAuth link state
+// ConsumeOAuthLinkState consumes oauth link state.
+//
 func (s *AuthService) ConsumeOAuthLinkState(ctx context.Context, state string) (uuid.UUID, error) {
 	key := "oauth_link_state:" + state
 	val, err := s.rdb.GetDel(ctx, key).Result()
@@ -66,7 +69,8 @@ func (s *AuthService) ConsumeOAuthLinkState(ctx context.Context, state string) (
 	return uuid.Parse(val)
 }
 
-// SavePendingOAuthLink temporarily caches Google account details until user confirms in UI (5 min TTL)
+// SavePendingOAuthLink saves pending oauth link.
+//
 func (s *AuthService) SavePendingOAuthLink(ctx context.Context, data PendingOAuthLink) (string, error) {
 	token := uuid.New().String()
 	raw, err := json.Marshal(data)
@@ -79,7 +83,8 @@ func (s *AuthService) SavePendingOAuthLink(ctx context.Context, data PendingOAut
 	return token, nil
 }
 
-// ConsumePendingOAuthLink atomically retrieves and deletes pending link details upon user confirmation
+// ConsumePendingOAuthLink consumes pending oauth link.
+//
 func (s *AuthService) ConsumePendingOAuthLink(ctx context.Context, token string) (*PendingOAuthLink, error) {
 	key := "pending_oauth_link:" + token
 	raw, err := s.rdb.GetDel(ctx, key).Result()
@@ -93,7 +98,8 @@ func (s *AuthService) ConsumePendingOAuthLink(ctx context.Context, token string)
 	return &data, nil
 }
 
-// LinkOAuthProvider permanently saves the verified external provider into auth_identities
+// LinkOAuthProvider links oauth provider.
+//
 func (s *AuthService) LinkOAuthProvider(ctx context.Context, userID uuid.UUID, provider, providerUserID string) error {
 	var existingUserID uuid.UUID
 	err := s.db.QueryRow(ctx, `
@@ -121,7 +127,8 @@ func (s *AuthService) LinkOAuthProvider(ctx context.Context, userID uuid.UUID, p
 	return nil
 }
 
-// UnlinkOAuthProvider removes a linked provider while preventing user lockout
+// UnlinkOAuthProvider unlinks oauth provider.
+//
 func (s *AuthService) UnlinkOAuthProvider(ctx context.Context, userID uuid.UUID, provider string) error {
 	methods, err := s.GetConnectedMethods(ctx, userID)
 	if err != nil {

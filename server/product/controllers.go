@@ -1,5 +1,4 @@
 package product
-
 import (
 	"Shopkit/global"
 	"Shopkit/realtime"
@@ -11,11 +10,16 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+
+// ProductController handles HTTP requests for product.
+//
 type ProductController struct {
 	service *ProductService
 	sseHub  *realtime.Hub
 }
 
+// NewProductController creates a product controller with its service and event hub.
+//
 func NewProductController(service *ProductService, sseHub *realtime.Hub) *ProductController {
 	return &ProductController{
 		service: service,
@@ -23,6 +27,18 @@ func NewProductController(service *ProductService, sseHub *realtime.Hub) *Produc
 	}
 }
 
+// ListCategories lists active product categories.
+//
+//	@Summary List Categories
+//	@Description Lists active product categories.
+//	@Tags Products
+//	@Accept json
+//	@Produce json
+//	@Success 200 {object} global.SuccessResponse "Successful response"
+//	@Failure 400 {object} global.ErrorResponse "Invalid request"
+//	@Failure 401 {object} global.ErrorResponse "Authentication required or request unauthorized"
+//	@Failure 500 {object} global.ErrorResponse "Internal server error"
+//	@Router /categories [get]
 func (ctrl *ProductController) ListCategories(c *gin.Context) {
 	categories, err := ctrl.service.ListCategories(c.Request.Context(), true)
 	if err != nil {
@@ -33,6 +49,20 @@ func (ctrl *ProductController) ListCategories(c *gin.Context) {
 	global.SendSuccess(c, http.StatusOK, "Categories fetched successfully", categories)
 }
 
+// ListProducts lists products matching the supplied filters and cursor.
+//
+//	@Summary List Products
+//	@Description Lists products matching the supplied filters and cursor.
+//	@Tags Products
+//	@Accept json
+//	@Produce json
+//	@Param limit query integer false "Maximum number of products"
+//	@Param cursor query string false "Pagination cursor"
+//	@Success 200 {object} global.SuccessResponse "Successful response"
+//	@Failure 400 {object} global.ErrorResponse "Invalid request"
+//	@Failure 401 {object} global.ErrorResponse "Authentication required or request unauthorized"
+//	@Failure 500 {object} global.ErrorResponse "Internal server error"
+//	@Router /products [get]
 func (ctrl *ProductController) ListProducts(c *gin.Context) {
 	var filter ProductFilterQuery
 	if err := c.ShouldBindQuery(&filter); err != nil {
@@ -62,6 +92,19 @@ func (ctrl *ProductController) ListProducts(c *gin.Context) {
 	})
 }
 
+// GetProductDetails returns product details by UUID or slug.
+//
+//	@Summary Get Product Details
+//	@Description Returns product details by UUID or slug.
+//	@Tags Products
+//	@Accept json
+//	@Produce json
+//	@Param id path string true "Product ID or slug"
+//	@Success 200 {object} global.SuccessResponse "Successful response"
+//	@Failure 400 {object} global.ErrorResponse "Invalid request"
+//	@Failure 401 {object} global.ErrorResponse "Authentication required or request unauthorized"
+//	@Failure 500 {object} global.ErrorResponse "Internal server error"
+//	@Router /products/{id} [get]
 func (ctrl *ProductController) GetProductDetails(c *gin.Context) {
 	identifier := c.Param("id")
 
@@ -88,6 +131,19 @@ func (ctrl *ProductController) GetProductDetails(c *gin.Context) {
 	global.SendSuccess(c, http.StatusOK, "Product details fetched successfully", product)
 }
 
+// ListBrands lists available brands, optionally filtered by category.
+//
+//	@Summary List Brands
+//	@Description Lists available brands, optionally filtered by category.
+//	@Tags Products
+//	@Accept json
+//	@Produce json
+//	@Param category_id query string false "Category identifier"
+//	@Success 200 {object} global.SuccessResponse "Successful response"
+//	@Failure 400 {object} global.ErrorResponse "Invalid request"
+//	@Failure 401 {object} global.ErrorResponse "Authentication required or request unauthorized"
+//	@Failure 500 {object} global.ErrorResponse "Internal server error"
+//	@Router /products/brands [get]
 func (ctrl *ProductController) ListBrands(c *gin.Context) {
 	categoryID := strings.TrimSpace(c.Query("category_id"))
 

@@ -7,6 +7,8 @@ import (
 	validation "github.com/go-ozzo/ozzo-validation/v4"
 )
 
+// ShippingAddress represents shipping address data.
+//
 type ShippingAddress struct {
 	FullName   string `json:"full_name"`
 	Phone      string `json:"phone"`
@@ -17,6 +19,8 @@ type ShippingAddress struct {
 	Country    string `json:"country"`
 }
 
+// Validate checks the receiver fields and reports validation errors.
+//
 func (a ShippingAddress) Validate() error {
 	return validation.ValidateStruct(&a,
 		validation.Field(&a.FullName, validation.Required, validation.Length(2, 100)),
@@ -29,6 +33,8 @@ func (a ShippingAddress) Validate() error {
 	)
 }
 
+// OrderItem represents order item data.
+//
 type OrderItem struct {
 	ID                uuid.UUID      `json:"id"`
 	ProductID         *uuid.UUID     `json:"product_id,omitempty"`
@@ -45,6 +51,8 @@ type OrderItem struct {
 	Subtotal          float64        `json:"subtotal"`
 }
 
+// Order represents order data.
+//
 type Order struct {
 	ID              uuid.UUID       `json:"id"`
 	OrderNumber     string          `json:"order_number"`
@@ -63,12 +71,16 @@ type Order struct {
 	UpdatedAt       time.Time       `json:"updated_at"`
 }
 
+// CheckoutReq represents a request for checkout.
+//
 type CheckoutReq struct {
 	ShippingAddress ShippingAddress `json:"shipping_address"`
 	PaymentMethod   string          `json:"payment_method"`
 	Notes           string          `json:"notes"`
 }
 
+// Validate checks the receiver fields and reports validation errors.
+//
 func (r *CheckoutReq) Validate() error {
 	if r.PaymentMethod == "" {
 		r.PaymentMethod = "cod"
@@ -82,11 +94,15 @@ func (r *CheckoutReq) Validate() error {
 	)
 }
 
+// UpdateOrderStatusReq represents a request for update order status.
+//
 type UpdateOrderStatusReq struct {
 	Status        string  `json:"status"`
 	PaymentStatus *string `json:"payment_status,omitempty"`
 }
 
+// Validate checks the receiver fields and reports validation errors.
+//
 func (r UpdateOrderStatusReq) Validate() error {
 	return validation.ValidateStruct(&r,
 		validation.Field(&r.Status, validation.Required, validation.In("pending", "confirmed", "processing", "shipped", "delivered", "cancelled")),

@@ -1,5 +1,4 @@
 package order
-
 import (
 	"Shopkit/global"
 	"Shopkit/realtime"
@@ -14,21 +13,29 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+
+// OrderController handles HTTP requests for order.
+//
 type OrderController struct {
 	service *OrderService
 	sseHub  *realtime.Hub
 }
 
+// NewOrderController creates an order controller with its service and event hub.
+//
 func NewOrderController(service *OrderService, sseHub *realtime.Hub) *OrderController {
 	return &OrderController{service: service, sseHub: sseHub}
 }
 
+// stockDelta represents stock delta data.
+//
 type stockDelta struct {
 	ProductID uuid.UUID `json:"product_id"`
 	Quantity  int       `json:"quantity"`
 }
 
-// buildStockDeltas safely extracts non-nil product IDs and positive quantities from order items
+// buildStockDeltas builds stock deltas.
+//
 func buildStockDeltas(items []OrderItem) []stockDelta {
 	if len(items) == 0 {
 		return nil
@@ -47,6 +54,8 @@ func buildStockDeltas(items []OrderItem) []stockDelta {
 	return deltas
 }
 
+// getUserID retrieves the authenticated user ID from the request context.
+//
 func getUserID(c *gin.Context) (uuid.UUID, bool) {
 	rawID, exists := c.Get("userID")
 	if !exists || rawID == nil {
@@ -62,6 +71,8 @@ func getUserID(c *gin.Context) (uuid.UUID, bool) {
 	return id, true
 }
 
+// getUserRole retrieves the authenticated user role from the request context.
+//
 func getUserRole(c *gin.Context) string {
 	for _, key := range []string{"role", "userRole"} {
 		if rawRole, exists := c.Get(key); exists && rawRole != nil {
@@ -76,6 +87,8 @@ func getUserRole(c *gin.Context) string {
 	return "customer"
 }
 
+// handleOrderError writes a response for an order service error.
+//
 func handleOrderError(c *gin.Context, err error) {
 	switch {
 	case errors.Is(err, ErrEmptyCart), errors.Is(err, ErrItemOutOfStock), errors.Is(err, ErrOrderCannotBeChanged):
@@ -91,6 +104,20 @@ func handleOrderError(c *gin.Context, err error) {
 	}
 }
 
+// Checkout creates an order from the authenticated user cart.
+//
+//	@Summary Checkout
+//	@Description Creates an order from the authenticated user cart.
+//	@Tags Orders
+//	@Accept json
+//	@Produce json
+//	@Param request body CheckoutReq true "Checkout request"
+//	@Success 201 {object} global.SuccessResponse "Successful response"
+//	@Failure 400 {object} global.ErrorResponse "Invalid request"
+//	@Failure 401 {object} global.ErrorResponse "Authentication required or request unauthorized"
+//	@Failure 500 {object} global.ErrorResponse "Internal server error"
+//	@Security CookieAuth
+//	@Router /orders/checkout [post]
 func (ctrl *OrderController) Checkout(c *gin.Context) {
 	userID, ok := getUserID(c)
 	if !ok {
@@ -154,6 +181,21 @@ func (ctrl *OrderController) Checkout(c *gin.Context) {
 	global.SendSuccess(c, http.StatusCreated, "Order placed successfully", ord)
 }
 
+// ListMyOrders lists orders belonging to the authenticated user.
+//
+//	@Summary List My Orders
+//	@Description Lists orders belonging to the authenticated user.
+//	@Tags Orders
+//	@Accept json
+//	@Produce json
+//	@Param page query integer false "Page number"
+//	@Param limit query integer false "Page size"
+//	@Success 200 {object} global.SuccessResponse "Successful response"
+//	@Failure 400 {object} global.ErrorResponse "Invalid request"
+//	@Failure 401 {object} global.ErrorResponse "Authentication required or request unauthorized"
+//	@Failure 500 {object} global.ErrorResponse "Internal server error"
+//	@Security CookieAuth
+//	@Router /orders [get]
 func (ctrl *OrderController) ListMyOrders(c *gin.Context) {
 	userID, ok := getUserID(c)
 	if !ok {
@@ -187,6 +229,20 @@ func (ctrl *OrderController) ListMyOrders(c *gin.Context) {
 	})
 }
 
+// GetOrderDetails returns order details when the requester is authorized to view them.
+//
+//	@Summary Get Order Details
+//	@Description Returns order details when the requester is authorized to view them.
+//	@Tags Orders
+//	@Accept json
+//	@Produce json
+//	@Param id path string true "Order identifier"
+//	@Success 200 {object} global.SuccessResponse "Successful response"
+//	@Failure 400 {object} global.ErrorResponse "Invalid request"
+//	@Failure 401 {object} global.ErrorResponse "Authentication required or request unauthorized"
+//	@Failure 500 {object} global.ErrorResponse "Internal server error"
+//	@Security CookieAuth
+//	@Router /orders/{id} [get]
 func (ctrl *OrderController) GetOrderDetails(c *gin.Context) {
 	userID, ok := getUserID(c)
 	if !ok {
@@ -210,6 +266,20 @@ func (ctrl *OrderController) GetOrderDetails(c *gin.Context) {
 	global.SendSuccess(c, http.StatusOK, "Order details fetched successfully", ord)
 }
 
+// CancelOrder cancels an eligible order belonging to the authenticated user.
+//
+//	@Summary Cancel Order
+//	@Description Cancels an eligible order belonging to the authenticated user.
+//	@Tags Orders
+//	@Accept json
+//	@Produce json
+//	@Param id path string true "Order identifier"
+//	@Success 200 {object} global.SuccessResponse "Successful response"
+//	@Failure 400 {object} global.ErrorResponse "Invalid request"
+//	@Failure 401 {object} global.ErrorResponse "Authentication required or request unauthorized"
+//	@Failure 500 {object} global.ErrorResponse "Internal server error"
+//	@Security CookieAuth
+//	@Router /orders/{id}/cancel [post]
 func (ctrl *OrderController) CancelOrder(c *gin.Context) {
 	userID, ok := getUserID(c)
 	if !ok {
@@ -266,6 +336,23 @@ func (ctrl *OrderController) CancelOrder(c *gin.Context) {
 	global.SendSuccess(c, http.StatusOK, "Order cancelled successfully", ord)
 }
 
+// AdminListOrders lists orders visible to the authenticated administrator or seller.
+//
+//	@Summary Admin List Orders
+//	@Description Lists orders visible to the authenticated administrator or seller.
+//	@Tags Orders
+//	@Accept json
+//	@Produce json
+//	@Param status query string false "Order status"
+//	@Param page query integer false "Page number"
+//	@Param limit query integer false "Page size"
+//	@Success 200 {object} global.SuccessResponse "Successful response"
+//	@Failure 400 {object} global.ErrorResponse "Invalid request"
+//	@Failure 401 {object} global.ErrorResponse "Authentication required or request unauthorized"
+//	@Failure 500 {object} global.ErrorResponse "Internal server error"
+//	@Security CookieAuth
+//	@Router /admin/orders [get]
+//	@Router /manage/orders [get]
 func (ctrl *OrderController) AdminListOrders(c *gin.Context) {
 	statusFilter := c.Query("status")
 	page, _ := strconv.Atoi(c.DefaultQuery("page", "1"))
@@ -294,6 +381,22 @@ func (ctrl *OrderController) AdminListOrders(c *gin.Context) {
 	})
 }
 
+// AdminUpdateOrderStatus updates the status of an order managed by the authenticated user.
+//
+//	@Summary Admin Update Order Status
+//	@Description Updates the status of an order managed by the authenticated user.
+//	@Tags Orders
+//	@Accept json
+//	@Produce json
+//	@Param id path string true "Order identifier"
+//	@Param request body UpdateOrderStatusReq true "Order status update"
+//	@Success 200 {object} global.SuccessResponse "Successful response"
+//	@Failure 400 {object} global.ErrorResponse "Invalid request"
+//	@Failure 401 {object} global.ErrorResponse "Authentication required or request unauthorized"
+//	@Failure 500 {object} global.ErrorResponse "Internal server error"
+//	@Security CookieAuth
+//	@Router /admin/orders/{id}/status [patch]
+//	@Router /manage/orders/{id}/status [patch]
 func (ctrl *OrderController) AdminUpdateOrderStatus(c *gin.Context) {
 	adminID, ok := getUserID(c)
 	if !ok {

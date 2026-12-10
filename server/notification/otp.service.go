@@ -17,6 +17,8 @@ import (
 	"github.com/redis/go-redis/v9"
 )
 
+// OTPPurpose represents otppurpose data.
+//
 type OTPPurpose string
 
 const (
@@ -38,16 +40,22 @@ var (
 	ErrOTPMaxAttempts = errors.New("Too many invalid OTP attempts, please request a new OTP")
 )
 
+// otpRecord represents otp record data.
+//
 type otpRecord struct {
 	Hash     string `json:"hash"`
 	Attempts int    `json:"attempts"`
 }
 
+// OTPService provides operations for otp.
+//
 type OTPService struct {
 	rdb       *redis.Client
 	jwtSecret string
 }
 
+// NewOTPService creates otpservice.
+//
 func NewOTPService(rdb *redis.Client, jwtSecret string) *OTPService {
 	return &OTPService{
 		rdb:       rdb,
@@ -55,6 +63,8 @@ func NewOTPService(rdb *redis.Client, jwtSecret string) *OTPService {
 	}
 }
 
+// generateSixDigitOTP generates six digit otp.
+//
 func generateSixDigitOTP() (string, error) {
 	n, err := rand.Int(rand.Reader, big.NewInt(900000))
 	if err != nil {
@@ -63,12 +73,16 @@ func generateSixDigitOTP() (string, error) {
 	return fmt.Sprintf("%06d", n.Int64()+100000), nil
 }
 
+// HashOTP hashes otp.
+//
 func (s *OTPService) HashOTP(purpose OTPPurpose, identifier, rawOTP string) string {
 	mac := hmac.New(sha256.New, []byte(s.jwtSecret))
 	mac.Write(fmt.Appendf(nil, "%s:%s:%s", string(purpose), identifier, rawOTP))
 	return hex.EncodeToString(mac.Sum(nil))
 }
 
+// GenerateAndStoreOTP generates and store otp.
+//
 func (s *OTPService) GenerateAndStoreOTP(ctx context.Context, purpose OTPPurpose, identifier string) (string, error) {
 	cleanID := strings.TrimSpace(strings.ToLower(identifier))
 	cooldownKey := fmt.Sprintf("otp_cooldown:%s:%s", purpose, cleanID)
@@ -109,6 +123,8 @@ func (s *OTPService) GenerateAndStoreOTP(ctx context.Context, purpose OTPPurpose
 	return rawOTP, nil
 }
 
+// VerifyOTP verifies otp.
+//
 func (s *OTPService) VerifyOTP(ctx context.Context, purpose OTPPurpose, identifier, inputOTP string) error {
 	cleanID := strings.TrimSpace(strings.ToLower(identifier))
 	otpKey := fmt.Sprintf("otp:%s:%s", purpose, cleanID)
@@ -155,6 +171,8 @@ func (s *OTPService) VerifyOTP(ctx context.Context, purpose OTPPurpose, identifi
 	return nil
 }
 
+// IsOTPVerified reports whether the identifier has a verified OTP for the given purpose.
+//
 func (s *OTPService) IsOTPVerified(ctx context.Context, purpose OTPPurpose, identifier string) (bool, error) {
 	cleanID := strings.TrimSpace(strings.ToLower(identifier))
 	verifiedKey := fmt.Sprintf("otp_verified:%s:%s", purpose, cleanID)
@@ -167,6 +185,8 @@ func (s *OTPService) IsOTPVerified(ctx context.Context, purpose OTPPurpose, iden
 	return exists > 0, nil
 }
 
+// ClearVerification clears verification.
+//
 func (s *OTPService) ClearVerification(ctx context.Context, purpose OTPPurpose, identifier string) error {
 	cleanID := strings.TrimSpace(strings.ToLower(identifier))
 	verifiedKey := fmt.Sprintf("otp_verified:%s:%s", purpose, cleanID)

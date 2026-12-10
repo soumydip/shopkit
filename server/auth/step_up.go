@@ -1,5 +1,4 @@
 package auth
-
 import (
 	"Shopkit/global"
 	"bytes"
@@ -18,20 +17,25 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// StepUpVerificationReq: সেনসিটিভ অপারেশনে (ResetPassword, ChangeEmail, DeletePasskey, DisableMFA) 2FA বা Passkey ডেটা
+
+// StepUpVerificationReq contains credentials for additional account verification.
+//
 type StepUpVerificationReq struct {
 	MFACode            string          `json:"mfa_code,omitempty"`
 	PasskeyChallengeID string          `json:"passkey_challenge_id,omitempty"`
 	PasskeyAssertion   json.RawMessage `json:"passkey_assertion,omitempty"`
 }
 
+// StepUpMethodsStatus describes the additional verification methods available to a user.
+//
 type StepUpMethodsStatus struct {
 	RequiresStepUp bool `json:"requires_step_up"`
 	HasTOTP        bool `json:"has_totp"`
 	HasPasskey     bool `json:"has_passkey"`
 }
 
-// GetUserStepUpMethods: অ্যাকাউন্টে 2FA বা Passkey চালু আছে কি না তা চেক করে
+// GetUserStepUpMethods retrieves user step up methods.
+//
 func (s *AuthService) GetUserStepUpMethods(ctx context.Context, userID uuid.UUID) (*StepUpMethodsStatus, error) {
 	mfaStatus, err := s.GetMFAStatus(ctx, userID)
 	if err != nil {
@@ -52,7 +56,8 @@ func (s *AuthService) GetUserStepUpMethods(ctx context.Context, userID uuid.UUID
 	}, nil
 }
 
-// BeginStepUpPasskeyVerification: শুধুমাত্র ওই নির্দিষ্ট ইউজারের রেজিস্টার্ড Passkey দিয়ে চ্যালেঞ্জ তৈরি করে
+// BeginStepUpPasskeyVerification begins step up passkey verification.
+//
 func (s *AuthService) BeginStepUpPasskeyVerification(ctx context.Context, userID uuid.UUID) (*protocol.CredentialAssertion, string, error) {
 	wUser, err := s.loadWebAuthnUser(ctx, userID)
 	if err != nil {
@@ -62,7 +67,7 @@ func (s *AuthService) BeginStepUpPasskeyVerification(ctx context.Context, userID
 		return nil, "", fmt.Errorf("no passkeys registered for this account")
 	}
 
-	// শুধুমাত্র এই ইউজারের ডেটাবেসে থাকা Passkey গুলোই ব্রাউজার পপআপে অনুমোদন করবে
+	// Restrict the challenge to passkeys registered to this user.
 	allowed := make([]protocol.CredentialDescriptor, 0, len(wUser.credentials))
 	for _, cred := range wUser.credentials {
 		allowed = append(allowed, cred.Descriptor())
@@ -94,6 +99,8 @@ func (s *AuthService) BeginStepUpPasskeyVerification(ctx context.Context, userID
 	return options, challengeID, nil
 }
 
+// FinishStepUpPasskeyVerification finishes step up passkey verification.
+//
 func (s *AuthService) FinishStepUpPasskeyVerification(ctx context.Context, userID uuid.UUID, challengeID string, parsedResponse *protocol.ParsedCredentialAssertionData) error {
 	raw, err := s.rdb.GetDel(ctx, "passkey:stepup:"+strings.TrimSpace(challengeID)).Result()
 	if err != nil {
@@ -131,19 +138,20 @@ func (s *AuthService) FinishStepUpPasskeyVerification(ctx context.Context, userI
 	return nil
 }
 
-// VerifyStepUpAuth: ইউজারের 2FA বা Passkey থাকলে সেটি যাচাই করবে; না থাকলে সরাসরি অনুমতি দেবে
+// VerifyStepUpAuth verifies step up auth.
+//
 func (s *AuthService) VerifyStepUpAuth(ctx context.Context, userID uuid.UUID, stepUp StepUpVerificationReq) error {
 	methods, err := s.GetUserStepUpMethods(ctx, userID)
 	if err != nil {
 		return fmt.Errorf("failed to check security methods: %w", err)
 	}
 
-	// ১. অ্যাকাউন্টে 2FA বা Passkey কোনোটাই চালু না থাকলে অতিরিক্ত ভেরিফিকেশন লাগবে না
+	// No additional verification is required when the account has no configured step-up method.
 	if !methods.RequiresStepUp {
 		return nil
 	}
 
-	// ২. Passkey দিয়ে ভেরিফাই করতে চাইলে
+	// Verify with a passkey when one is available and supplied.
 	if methods.HasPasskey && strings.TrimSpace(stepUp.PasskeyChallengeID) != "" && len(stepUp.PasskeyAssertion) > 0 {
 		parsedResponse, err := protocol.ParseCredentialRequestResponseBody(strings.NewReader(string(stepUp.PasskeyAssertion)))
 		if err != nil {
@@ -152,7 +160,7 @@ func (s *AuthService) VerifyStepUpAuth(ctx context.Context, userID uuid.UUID, st
 		return s.FinishStepUpPasskeyVerification(ctx, userID, stepUp.PasskeyChallengeID, parsedResponse)
 	}
 
-	// ৩. Authenticator App (6-digit) অথবা Backup Code দিয়ে ভেরিফাই করতে চাইলে
+	// Otherwise, verify with an authenticator or backup code.
 	if methods.HasTOTP && strings.TrimSpace(stepUp.MFACode) != "" {
 		valid, err := s.VerifyMFACode(ctx, userID, stepUp.MFACode)
 		if err != nil {
@@ -167,9 +175,19 @@ func (s *AuthService) VerifyStepUpAuth(ctx context.Context, userID uuid.UUID, st
 	return fmt.Errorf("security verification required: please verify with your authenticator code or passkey")
 }
 
-// --- HTTP Handlers ---
-
-// POST /api/v1/auth/step-up/methods
+// CheckStepUpMethods reports which additional verification methods are configured for an email.
+//
+//	@Summary Check Step Up Methods
+//	@Description Reports which additional verification methods are configured for an email.
+//	@Tags Authentication
+//	@Accept json
+//	@Produce json
+//	@Param request body object true "Email address to check"
+//	@Success 200 {object} global.SuccessResponse "Successful response"
+//	@Failure 400 {object} global.ErrorResponse "Invalid request"
+//	@Failure 401 {object} global.ErrorResponse "Authentication required or request unauthorized"
+//	@Failure 500 {object} global.ErrorResponse "Internal server error"
+//	@Router /auth/step-up/methods [post]
 func (c *AuthController) CheckStepUpMethods(ctx *gin.Context) {
 	var req struct {
 		Email string `json:"email" binding:"required,email"`
@@ -198,7 +216,21 @@ func (c *AuthController) CheckStepUpMethods(ctx *gin.Context) {
 	global.SendSuccess(ctx, http.StatusOK, "Security methods checked", methods)
 }
 
-// POST /api/v1/auth/step-up/passkey/begin & /api/v1/auth/step-up/protected/passkey/begin
+// BeginStepUpPasskey creates a passkey verification challenge for an account.
+//
+//	@Summary Begin Step Up Passkey
+//	@Description Creates a passkey verification challenge for an account.
+//	@Tags Authentication
+//	@Accept json
+//	@Produce json
+//	@Param request body object false "Email address for public verification"
+//	@Success 200 {object} global.SuccessResponse "Successful response"
+//	@Failure 400 {object} global.ErrorResponse "Invalid request"
+//	@Failure 401 {object} global.ErrorResponse "Authentication required or request unauthorized"
+//	@Failure 500 {object} global.ErrorResponse "Internal server error"
+//	@Router /auth/step-up/passkey/begin [post]
+//	@Router /auth/step-up/protected/passkey/begin [post]
+//	@Security CookieAuth
 func (c *AuthController) BeginStepUpPasskey(ctx *gin.Context) {
 	var userID uuid.UUID
 

@@ -19,11 +19,15 @@ var (
 	ErrCartItemNotFound   = errors.New("item not found in cart")
 )
 
+// CartService provides operations for cart.
+//
 type CartService struct {
 	db  *pgxpool.Pool
 	rdb *redis.Client
 }
 
+// NewCartService creates cart service.
+//
 func NewCartService(db *pgxpool.Pool, rdb *redis.Client) *CartService {
 	return &CartService{
 		db:  db,
@@ -31,16 +35,22 @@ func NewCartService(db *pgxpool.Pool, rdb *redis.Client) *CartService {
 	}
 }
 
+// cacheKey builds the cart cache key for a user.
+//
 func (s *CartService) cacheKey(userID uuid.UUID) string {
 	return "cart:user:" + userID.String()
 }
 
+// InvalidateCartCache invalidates cart cache.
+//
 func (s *CartService) InvalidateCartCache(ctx context.Context, userID uuid.UUID) {
 	if s.rdb != nil {
 		_ = s.rdb.Del(ctx, s.cacheKey(userID)).Err()
 	}
 }
 
+// GetCart retrieves cart.
+//
 func (s *CartService) GetCart(ctx context.Context, userID uuid.UUID) (*CartResponse, error) {
 	if s.rdb != nil {
 		if cached, err := s.rdb.Get(ctx, s.cacheKey(userID)).Bytes(); err == nil {
@@ -138,6 +148,8 @@ func (s *CartService) GetCart(ctx context.Context, userID uuid.UUID) (*CartRespo
 	return res, nil
 }
 
+// AddToCart adds to cart.
+//
 func (s *CartService) AddToCart(ctx context.Context, userID uuid.UUID, req AddToCartReq) (*CartResponse, error) {
 	productID, err := uuid.Parse(req.ProductID)
 	if err != nil {
@@ -193,6 +205,8 @@ func (s *CartService) AddToCart(ctx context.Context, userID uuid.UUID, req AddTo
 	return s.GetCart(ctx, userID)
 }
 
+// UpdateItemQuantity updates item quantity.
+//
 func (s *CartService) UpdateItemQuantity(ctx context.Context, userID, productID uuid.UUID, quantity int) (*CartResponse, error) {
 	if quantity == 0 {
 		return s.RemoveItem(ctx, userID, productID)
@@ -235,7 +249,8 @@ func (s *CartService) UpdateItemQuantity(ctx context.Context, userID, productID 
 	return s.GetCart(ctx, userID)
 }
 
-// AdjustItemQuantity adjusts the quantity of a cart item by a delta value (+1 or -1).
+// AdjustItemQuantity adjusts item quantity.
+//
 func (s *CartService) AdjustItemQuantity(ctx context.Context, userID, productID uuid.UUID, delta int) (*CartResponse, error) {
 	var currentQty, stock int
 	var isActive bool
@@ -280,6 +295,8 @@ func (s *CartService) AdjustItemQuantity(ctx context.Context, userID, productID 
 	return s.GetCart(ctx, userID)
 }
 
+// RemoveItem removes item.
+//
 func (s *CartService) RemoveItem(ctx context.Context, userID, productID uuid.UUID) (*CartResponse, error) {
 	cmd, err := s.db.Exec(ctx, `
 		DELETE FROM cart_items
@@ -296,6 +313,8 @@ func (s *CartService) RemoveItem(ctx context.Context, userID, productID uuid.UUI
 	return s.GetCart(ctx, userID)
 }
 
+// ClearCart clears cart.
+//
 func (s *CartService) ClearCart(ctx context.Context, userID uuid.UUID) error {
 	_, err := s.db.Exec(ctx, `DELETE FROM cart_items WHERE user_id = $1`, userID)
 	if err != nil {

@@ -1,5 +1,4 @@
 package payment
-
 import (
 	"Shopkit/global"
 	"Shopkit/realtime"
@@ -12,11 +11,16 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+
+// PaymentController handles HTTP requests for payment.
+//
 type PaymentController struct {
 	service *PaymentService
 	sseHub  *realtime.Hub
 }
 
+// NewPaymentController creates a payment controller with its service and event hub.
+//
 func NewPaymentController(service *PaymentService, sseHub *realtime.Hub) *PaymentController {
 	return &PaymentController{
 		service: service,
@@ -24,6 +28,8 @@ func NewPaymentController(service *PaymentService, sseHub *realtime.Hub) *Paymen
 	}
 }
 
+// getUserID retrieves the authenticated user ID from the request context.
+//
 func getUserID(c *gin.Context) (uuid.UUID, bool) {
 	rawID, exists := c.Get("userID")
 	if !exists || rawID == nil {
@@ -39,6 +45,8 @@ func getUserID(c *gin.Context) (uuid.UUID, bool) {
 	return id, true
 }
 
+// handlePaymentError writes a response for a payment service error.
+//
 func handlePaymentError(c *gin.Context, err error) {
 	switch {
 	case errors.Is(err, ErrInvalidOrderForPay), errors.Is(err, ErrInvalidSignature):
@@ -52,6 +60,20 @@ func handlePaymentError(c *gin.Context, err error) {
 	}
 }
 
+// CreatePaymentOrder creates a Razorpay payment order for an eligible checkout.
+//
+//	@Summary Create Payment Order
+//	@Description Creates a Razorpay payment order for an eligible checkout.
+//	@Tags Payments
+//	@Accept json
+//	@Produce json
+//	@Param request body CreatePaymentOrderReq true "Payment order request"
+//	@Success 201 {object} global.SuccessResponse "Successful response"
+//	@Failure 400 {object} global.ErrorResponse "Invalid request"
+//	@Failure 401 {object} global.ErrorResponse "Authentication required or request unauthorized"
+//	@Failure 500 {object} global.ErrorResponse "Internal server error"
+//	@Security CookieAuth
+//	@Router /payments/create-order [post]
 func (ctrl *PaymentController) CreatePaymentOrder(c *gin.Context) {
 	userID, ok := getUserID(c)
 	if !ok {
@@ -84,6 +106,20 @@ func (ctrl *PaymentController) CreatePaymentOrder(c *gin.Context) {
 	global.SendSuccess(c, http.StatusCreated, "Razorpay order created successfully", res)
 }
 
+// VerifyPayment verifies a payment and updates the associated order.
+//
+//	@Summary Verify Payment
+//	@Description Verifies a payment and updates the associated order.
+//	@Tags Payments
+//	@Accept json
+//	@Produce json
+//	@Param request body VerifyPaymentReq true "Payment verification request"
+//	@Success 200 {object} global.SuccessResponse "Successful response"
+//	@Failure 400 {object} global.ErrorResponse "Invalid request"
+//	@Failure 401 {object} global.ErrorResponse "Authentication required or request unauthorized"
+//	@Failure 500 {object} global.ErrorResponse "Internal server error"
+//	@Security CookieAuth
+//	@Router /payments/verify [post]
 func (ctrl *PaymentController) VerifyPayment(c *gin.Context) {
 	userID, ok := getUserID(c)
 	if !ok {
@@ -114,7 +150,7 @@ func (ctrl *PaymentController) VerifyPayment(c *gin.Context) {
 			"data":           res,
 		}
 
-		// ১. Customer-এর সব ওপেন ট্যাবে পেমেন্ট কনফার্মেশন পাঠান
+		// Notify the customer across their open tabs that payment was verified.
 		ctrl.sseHub.Publish(realtime.Message{
 			Scope:   realtime.ScopeUser,
 			UserID:  userID,
@@ -122,7 +158,7 @@ func (ctrl *PaymentController) VerifyPayment(c *gin.Context) {
 			Payload: payload,
 		})
 
-		// ২. Admin Console-এ লাইভ পেমেন্ট ও অর্ডার আপডেট পাঠান
+		// Notify the admin console that payment and order status changed.
 		ctrl.sseHub.Publish(realtime.Message{
 			Scope:   realtime.ScopeRole,
 			Role:    "admin",
@@ -134,6 +170,21 @@ func (ctrl *PaymentController) VerifyPayment(c *gin.Context) {
 	global.SendSuccess(c, http.StatusOK, "Payment verified and order confirmed", res)
 }
 
+// Webhook processes a signed Razorpay webhook event.
+//
+//	@Summary Webhook
+//	@Description Processes a signed Razorpay webhook event.
+//	@Tags Payments
+//	@Accept json
+//	@Produce json
+//	@Param request body object true "Razorpay webhook event"
+//	@Param X-Razorpay-Signature header string true "Razorpay webhook signature"
+//	@Param X-Razorpay-Event-Id header string false "Razorpay event identifier"
+//	@Success 200 {object} global.SuccessResponse "Successful response"
+//	@Failure 400 {object} global.ErrorResponse "Invalid request"
+//	@Failure 401 {object} global.ErrorResponse "Authentication required or request unauthorized"
+//	@Failure 500 {object} global.ErrorResponse "Internal server error"
+//	@Router /payments/webhook [post]
 func (ctrl *PaymentController) Webhook(c *gin.Context) {
 	signature := c.GetHeader("X-Razorpay-Signature")
 	if signature == "" {
@@ -153,7 +204,7 @@ func (ctrl *PaymentController) Webhook(c *gin.Context) {
 		return
 	}
 
-	// Razorpay Webhook সফল হলে Admin ড্যাশবোর্ড রিফ্রেশ করার সিগন্যাল
+	// Signal the admin dashboard to refresh after a successful Razorpay webhook.
 	if ctrl.sseHub != nil {
 		ctrl.sseHub.Publish(realtime.Message{
 			Scope: realtime.ScopeRole,

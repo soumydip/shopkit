@@ -5,6 +5,8 @@ import (
 	"uuid"
 )
 
+// TargetScope represents target scope data.
+//
 type TargetScope string
 
 const (
@@ -13,6 +15,8 @@ const (
 	ScopeBroadcast TargetScope = "broadcast" // For all connected users
 )
 
+// Message represents message data.
+//
 type Message struct {
 	Scope   TargetScope
 	UserID  uuid.UUID     // Required if ScopeUser is used
@@ -21,7 +25,8 @@ type Message struct {
 	Payload any           // Any struct or map
 }
 
-// Publish sends a message to the specified target scope.
+// Publish publishes a realtime message to its target scope.
+//
 func (h *Hub) Publish(msg Message) {
 	if h == nil || msg.Type == "" {
 		return

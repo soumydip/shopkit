@@ -1,5 +1,4 @@
 package auth
-
 import (
 	"Shopkit/global"
 	"net/http"
@@ -9,6 +8,20 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+
+// GetMFAStatus returns the authenticated user two-factor authentication status.
+//
+//	@Summary Get MFAStatus
+//	@Description Returns the authenticated user two-factor authentication status.
+//	@Tags Authentication
+//	@Accept json
+//	@Produce json
+//	@Success 200 {object} global.SuccessResponse "Successful response"
+//	@Failure 400 {object} global.ErrorResponse "Invalid request"
+//	@Failure 401 {object} global.ErrorResponse "Authentication required or request unauthorized"
+//	@Failure 500 {object} global.ErrorResponse "Internal server error"
+//	@Security CookieAuth
+//	@Router /auth/2fa/status [get]
 func (c *AuthController) GetMFAStatus(ctx *gin.Context) {
 	userID := ctx.MustGet("userID").(uuid.UUID)
 
@@ -20,7 +33,19 @@ func (c *AuthController) GetMFAStatus(ctx *gin.Context) {
 	global.SendSuccess(ctx, http.StatusOK, "2FA status retrieved", status)
 }
 
-// POST /api/v1/auth/2fa/setup
+// SetupMFA creates a TOTP setup secret and provisioning URL.
+//
+//	@Summary Setup MFA
+//	@Description Creates a TOTP setup secret and provisioning URL.
+//	@Tags Authentication
+//	@Accept json
+//	@Produce json
+//	@Success 200 {object} global.SuccessResponse "Successful response"
+//	@Failure 400 {object} global.ErrorResponse "Invalid request"
+//	@Failure 401 {object} global.ErrorResponse "Authentication required or request unauthorized"
+//	@Failure 500 {object} global.ErrorResponse "Internal server error"
+//	@Security CookieAuth
+//	@Router /auth/2fa/setup [post]
 func (c *AuthController) SetupMFA(ctx *gin.Context) {
 	userID := ctx.MustGet("userID").(uuid.UUID)
 	email := ctx.GetString("userEmail")
@@ -33,7 +58,20 @@ func (c *AuthController) SetupMFA(ctx *gin.Context) {
 	global.SendSuccess(ctx, http.StatusOK, "2FA setup initialized", res)
 }
 
-// POST /api/v1/auth/2fa/enable
+// EnableMFA enables two-factor authentication after verifying a TOTP code.
+//
+//	@Summary Enable MFA
+//	@Description Enables two-factor authentication after verifying a TOTP code.
+//	@Tags Authentication
+//	@Accept json
+//	@Produce json
+//	@Param request body object true "MFA verification code"
+//	@Success 200 {object} global.SuccessResponse "Successful response"
+//	@Failure 400 {object} global.ErrorResponse "Invalid request"
+//	@Failure 401 {object} global.ErrorResponse "Authentication required or request unauthorized"
+//	@Failure 500 {object} global.ErrorResponse "Internal server error"
+//	@Security CookieAuth
+//	@Router /auth/2fa/enable [post]
 func (c *AuthController) EnableMFA(ctx *gin.Context) {
 	userID := ctx.MustGet("userID").(uuid.UUID)
 
@@ -60,7 +98,20 @@ func (c *AuthController) EnableMFA(ctx *gin.Context) {
 	})
 }
 
-// POST /api/v1/auth/2fa/disable (2FA কোড অথবা Passkey দিয়ে ভেরিফাই করে 2FA বন্ধ করবে)
+// DisableMFA disables two-factor authentication after step-up verification.
+//
+//	@Summary Disable MFA
+//	@Description Disables two-factor authentication after step-up verification.
+//	@Tags Authentication
+//	@Accept json
+//	@Produce json
+//	@Param request body object true "MFA or passkey verification data"
+//	@Success 200 {object} global.SuccessResponse "Successful response"
+//	@Failure 400 {object} global.ErrorResponse "Invalid request"
+//	@Failure 401 {object} global.ErrorResponse "Authentication required or request unauthorized"
+//	@Failure 500 {object} global.ErrorResponse "Internal server error"
+//	@Security CookieAuth
+//	@Router /auth/2fa/disable [post]
 func (c *AuthController) DisableMFA(ctx *gin.Context) {
 	userID := ctx.MustGet("userID").(uuid.UUID)
 
@@ -73,7 +124,7 @@ func (c *AuthController) DisableMFA(ctx *gin.Context) {
 		return
 	}
 
-	// Passkey দিয়ে ভেরিফাই করতে চাইলে
+	// Verify the supplied passkey assertion when passkey verification is requested.
 	if req.PasskeyChallengeID != "" && len(req.PasskeyAssertion) > 0 {
 		if err := c.service.VerifyStepUpAuth(ctx.Request.Context(), userID, req.StepUpVerificationReq); err != nil {
 			global.SendError(ctx, http.StatusBadRequest, err.Error())
@@ -84,7 +135,7 @@ func (c *AuthController) DisableMFA(ctx *gin.Context) {
 			return
 		}
 	} else {
-		// নাহলে TOTP বা Backup Code চেক করবে
+		// Otherwise, verify the TOTP or backup code.
 		code := strings.TrimSpace(req.Code)
 		if code == "" {
 			code = strings.TrimSpace(req.MFACode)
@@ -106,7 +157,20 @@ func (c *AuthController) DisableMFA(ctx *gin.Context) {
 	global.SendSuccess(ctx, http.StatusOK, "Two-factor authentication disabled")
 }
 
-// POST /api/v1/auth/2fa/backup-codes/regenerate (2FA কোড অথবা Passkey দিয়ে নতুন ব্যাকআপ কোড তৈরি করবে)
+// RegenerateMFABackupCodes replaces the authenticated user backup codes after verification.
+//
+//	@Summary Regenerate MFABackup Codes
+//	@Description Replaces the authenticated user backup codes after verification.
+//	@Tags Authentication
+//	@Accept json
+//	@Produce json
+//	@Param request body object true "MFA or passkey verification data"
+//	@Success 200 {object} global.SuccessResponse "Successful response"
+//	@Failure 400 {object} global.ErrorResponse "Invalid request"
+//	@Failure 401 {object} global.ErrorResponse "Authentication required or request unauthorized"
+//	@Failure 500 {object} global.ErrorResponse "Internal server error"
+//	@Security CookieAuth
+//	@Router /auth/2fa/backup-codes/regenerate [post]
 func (c *AuthController) RegenerateMFABackupCodes(ctx *gin.Context) {
 	userID := ctx.MustGet("userID").(uuid.UUID)
 
@@ -119,7 +183,7 @@ func (c *AuthController) RegenerateMFABackupCodes(ctx *gin.Context) {
 		return
 	}
 
-	// Passkey দিয়ে ভেরিফাই করতে চাইলে
+	// Verify the supplied passkey assertion when passkey verification is requested.
 	if req.PasskeyChallengeID != "" && len(req.PasskeyAssertion) > 0 {
 		if err := c.service.VerifyStepUpAuth(ctx.Request.Context(), userID, req.StepUpVerificationReq); err != nil {
 			global.SendError(ctx, http.StatusBadRequest, err.Error())
@@ -143,7 +207,7 @@ func (c *AuthController) RegenerateMFABackupCodes(ctx *gin.Context) {
 		return
 	}
 
-	// নাহলে TOTP কোড চেক করবে
+	// Otherwise, verify the current TOTP code.
 	code := strings.TrimSpace(req.Code)
 	if code == "" {
 		code = strings.TrimSpace(req.MFACode)
@@ -163,6 +227,19 @@ func (c *AuthController) RegenerateMFABackupCodes(ctx *gin.Context) {
 	})
 }
 
+// VerifyMFALogin completes login by verifying an MFA challenge.
+//
+//	@Summary Verify MFALogin
+//	@Description Completes login by verifying an MFA challenge.
+//	@Tags Authentication
+//	@Accept json
+//	@Produce json
+//	@Param request body object true "MFA login challenge and verification code"
+//	@Success 200 {object} global.SuccessResponse "Successful response"
+//	@Failure 400 {object} global.ErrorResponse "Invalid request"
+//	@Failure 401 {object} global.ErrorResponse "Authentication required or request unauthorized"
+//	@Failure 500 {object} global.ErrorResponse "Internal server error"
+//	@Router /auth/2fa/verify-login [post]
 func (c *AuthController) VerifyMFALogin(ctx *gin.Context) {
 	var req struct {
 		MFAToken string `json:"mfa_token" binding:"required"`

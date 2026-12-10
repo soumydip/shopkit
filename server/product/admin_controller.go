@@ -1,5 +1,4 @@
 package product
-
 import (
 	"Shopkit/global"
 	"Shopkit/realtime"
@@ -10,6 +9,9 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+
+// getUserFromContext retrieves the authenticated user ID and role from the request context.
+//
 func getUserFromContext(c *gin.Context) (uuid.UUID, string, bool) {
 	rawID, idExists := c.Get("userID")
 	userID, idOK := rawID.(uuid.UUID)
@@ -23,6 +25,8 @@ func getUserFromContext(c *gin.Context) (uuid.UUID, string, bool) {
 	return userID, role, true
 }
 
+// handleServiceError writes a response for a product service error.
+//
 func handleServiceError(c *gin.Context, err error) {
 	switch {
 	case errors.Is(err, ErrCategoryNotFound), errors.Is(err, ErrProductNotFound):
@@ -38,6 +42,19 @@ func handleServiceError(c *gin.Context, err error) {
 	}
 }
 
+// AdminListCategories lists all product categories, including inactive categories.
+//
+//	@Summary Admin List Categories
+//	@Description Lists all product categories, including inactive categories.
+//	@Tags Catalog
+//	@Accept json
+//	@Produce json
+//	@Success 200 {object} global.SuccessResponse "Successful response"
+//	@Failure 400 {object} global.ErrorResponse "Invalid request"
+//	@Failure 401 {object} global.ErrorResponse "Authentication required or request unauthorized"
+//	@Failure 500 {object} global.ErrorResponse "Internal server error"
+//	@Security CookieAuth
+//	@Router /admin/categories [get]
 func (ctrl *ProductController) AdminListCategories(c *gin.Context) {
 	categories, err := ctrl.service.ListCategories(c.Request.Context(), false)
 	if err != nil {
@@ -48,6 +65,20 @@ func (ctrl *ProductController) AdminListCategories(c *gin.Context) {
 	global.SendSuccess(c, http.StatusOK, "All categories fetched successfully", categories)
 }
 
+// CreateCategory creates a product category.
+//
+//	@Summary Create Category
+//	@Description Creates a product category.
+//	@Tags Catalog
+//	@Accept json
+//	@Produce json
+//	@Param request body CreateCategoryReq true "Category data"
+//	@Success 201 {object} global.SuccessResponse "Successful response"
+//	@Failure 400 {object} global.ErrorResponse "Invalid request"
+//	@Failure 401 {object} global.ErrorResponse "Authentication required or request unauthorized"
+//	@Failure 500 {object} global.ErrorResponse "Internal server error"
+//	@Security CookieAuth
+//	@Router /admin/categories [post]
 func (ctrl *ProductController) CreateCategory(c *gin.Context) {
 	var req CreateCategoryReq
 	if err := c.ShouldBindJSON(&req); err != nil {
@@ -79,6 +110,21 @@ func (ctrl *ProductController) CreateCategory(c *gin.Context) {
 	global.SendSuccess(c, http.StatusCreated, "Category created successfully", cat)
 }
 
+// UpdateCategory updates a product category.
+//
+//	@Summary Update Category
+//	@Description Updates a product category.
+//	@Tags Catalog
+//	@Accept json
+//	@Produce json
+//	@Param id path string true "Category identifier"
+//	@Param request body UpdateCategoryReq true "Category update"
+//	@Success 200 {object} global.SuccessResponse "Successful response"
+//	@Failure 400 {object} global.ErrorResponse "Invalid request"
+//	@Failure 401 {object} global.ErrorResponse "Authentication required or request unauthorized"
+//	@Failure 500 {object} global.ErrorResponse "Internal server error"
+//	@Security CookieAuth
+//	@Router /admin/categories/{id} [put]
 func (ctrl *ProductController) UpdateCategory(c *gin.Context) {
 	id, err := uuid.Parse(c.Param("id"))
 	if err != nil {
@@ -116,6 +162,20 @@ func (ctrl *ProductController) UpdateCategory(c *gin.Context) {
 	global.SendSuccess(c, http.StatusOK, "Category updated successfully", cat)
 }
 
+// DeleteCategory deletes a product category.
+//
+//	@Summary Delete Category
+//	@Description Deletes a product category.
+//	@Tags Catalog
+//	@Accept json
+//	@Produce json
+//	@Param id path string true "Category identifier"
+//	@Success 200 {object} global.SuccessResponse "Successful response"
+//	@Failure 400 {object} global.ErrorResponse "Invalid request"
+//	@Failure 401 {object} global.ErrorResponse "Authentication required or request unauthorized"
+//	@Failure 500 {object} global.ErrorResponse "Internal server error"
+//	@Security CookieAuth
+//	@Router /admin/categories/{id} [delete]
 func (ctrl *ProductController) DeleteCategory(c *gin.Context) {
 	id, err := uuid.Parse(c.Param("id"))
 	if err != nil {
@@ -142,6 +202,20 @@ func (ctrl *ProductController) DeleteCategory(c *gin.Context) {
 	global.SendSuccess(c, http.StatusOK, "Category deleted successfully", nil)
 }
 
+// CreateProduct creates a product for the authenticated seller or administrator.
+//
+//	@Summary Create Product
+//	@Description Creates a product for the authenticated seller or administrator.
+//	@Tags Products
+//	@Accept json
+//	@Produce json
+//	@Param request body CreateProductReq true "Product data"
+//	@Success 201 {object} global.SuccessResponse "Successful response"
+//	@Failure 400 {object} global.ErrorResponse "Invalid request"
+//	@Failure 401 {object} global.ErrorResponse "Authentication required or request unauthorized"
+//	@Failure 500 {object} global.ErrorResponse "Internal server error"
+//	@Security CookieAuth
+//	@Router /manage/products [post]
 func (ctrl *ProductController) CreateProduct(c *gin.Context) {
 	userID, _, ok := getUserFromContext(c)
 	if !ok {
@@ -179,6 +253,21 @@ func (ctrl *ProductController) CreateProduct(c *gin.Context) {
 	global.SendSuccess(c, http.StatusCreated, "Product created successfully", prod)
 }
 
+// UpdateProduct updates a product the authenticated seller or administrator can manage.
+//
+//	@Summary Update Product
+//	@Description Updates a product the authenticated seller or administrator can manage.
+//	@Tags Products
+//	@Accept json
+//	@Produce json
+//	@Param id path string true "Product identifier"
+//	@Param request body UpdateProductReq true "Product update"
+//	@Success 200 {object} global.SuccessResponse "Successful response"
+//	@Failure 400 {object} global.ErrorResponse "Invalid request"
+//	@Failure 401 {object} global.ErrorResponse "Authentication required or request unauthorized"
+//	@Failure 500 {object} global.ErrorResponse "Internal server error"
+//	@Security CookieAuth
+//	@Router /manage/products/{id} [put]
 func (ctrl *ProductController) UpdateProduct(c *gin.Context) {
 	productID, err := uuid.Parse(c.Param("id"))
 	if err != nil {
@@ -222,6 +311,20 @@ func (ctrl *ProductController) UpdateProduct(c *gin.Context) {
 	global.SendSuccess(c, http.StatusOK, "Product updated successfully", prod)
 }
 
+// DeleteProduct deletes a product the authenticated seller or administrator can manage.
+//
+//	@Summary Delete Product
+//	@Description Deletes a product the authenticated seller or administrator can manage.
+//	@Tags Products
+//	@Accept json
+//	@Produce json
+//	@Param id path string true "Product identifier"
+//	@Success 200 {object} global.SuccessResponse "Successful response"
+//	@Failure 400 {object} global.ErrorResponse "Invalid request"
+//	@Failure 401 {object} global.ErrorResponse "Authentication required or request unauthorized"
+//	@Failure 500 {object} global.ErrorResponse "Internal server error"
+//	@Security CookieAuth
+//	@Router /manage/products/{id} [delete]
 func (ctrl *ProductController) DeleteProduct(c *gin.Context) {
 	productID, err := uuid.Parse(c.Param("id"))
 	if err != nil {

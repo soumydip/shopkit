@@ -14,6 +14,8 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
+// PasskeyInfo contains details about passkey.
+//
 type PasskeyInfo struct {
 	ID         uuid.UUID  `json:"id"`
 	DeviceName string     `json:"device_name"`
@@ -21,7 +23,8 @@ type PasskeyInfo struct {
 	LastUsedAt *time.Time `json:"last_used_at,omitempty"`
 }
 
-// webauthn.User ইন্টারফেস ইমপ্লিমেন্টেশন
+// webauthnUser represents webauthn user data.
+//
 type webauthnUser struct {
 	id          uuid.UUID
 	name        string
@@ -31,19 +34,31 @@ type webauthnUser struct {
 
 var errPasskeyNotRegistered = errors.New("this passkey is no longer registered on your account; remove it from your browser settings or sign in with password")
 
+// WebAuthnID returns the WebAuthn user identifier.
+//
 func (u *webauthnUser) WebAuthnID() []byte                         { return u.id[:] }
+// WebAuthnName returns the WebAuthn username.
+//
 func (u *webauthnUser) WebAuthnName() string                       { return u.name }
+// WebAuthnDisplayName returns the WebAuthn display name.
+//
 func (u *webauthnUser) WebAuthnDisplayName() string                { return u.displayName }
+// WebAuthnCredentials returns the user WebAuthn credentials.
+//
 func (u *webauthnUser) WebAuthnCredentials() []webauthn.Credential { return u.credentials }
 
+// NewWebAuthn creates web authn.
+//
 func NewWebAuthn(rpDisplayName, rpID string, rpOrigins []string) (*webauthn.WebAuthn, error) {
 	return webauthn.New(&webauthn.Config{
 		RPDisplayName: rpDisplayName, // "Shopkit"
-		RPID:          rpID,          // লোকাল: "localhost", প্রোডাকশন: "shopkit.in"
+		RPID:          rpID,          // Local: "localhost"; production: "shopkit.in".
 		RPOrigins:     rpOrigins,     // []string{"http://localhost:3000"}
 	})
 }
 
+// loadWebAuthnUser loads web authn user.
+//
 func (s *AuthService) loadWebAuthnUser(ctx context.Context, userID uuid.UUID) (*webauthnUser, error) {
 	var email, fullName string
 	err := s.db.QueryRow(ctx, `
@@ -95,7 +110,8 @@ func (s *AuthService) loadWebAuthnUser(ctx context.Context, userID uuid.UUID) (*
 	}, nil
 }
 
-// ১. Passkey Registration Begin (Protected)
+// BeginPasskeyRegistration begins passkey registration.
+//
 func (s *AuthService) BeginPasskeyRegistration(ctx context.Context, userID uuid.UUID) (*protocol.CredentialCreation, error) {
 	wUser, err := s.loadWebAuthnUser(ctx, userID)
 	if err != nil {
@@ -127,7 +143,8 @@ func (s *AuthService) BeginPasskeyRegistration(ctx context.Context, userID uuid.
 	return options, nil
 }
 
-// ২. Passkey Registration Finish (Protected)
+// FinishPasskeyRegistration finishes passkey registration.
+//
 func (s *AuthService) FinishPasskeyRegistration(ctx context.Context, userID uuid.UUID, deviceName string, parsedResponse *protocol.ParsedCredentialCreationData) (*PasskeyInfo, error) {
 	raw, err := s.rdb.GetDel(ctx, "passkey:reg:"+userID.String()).Result()
 	if err != nil {
@@ -191,7 +208,8 @@ func (s *AuthService) FinishPasskeyRegistration(ctx context.Context, userID uuid
 	}, nil
 }
 
-// ৩. Discoverable Passkey Login Begin (Public)
+// BeginPasskeyLogin begins passkey login.
+//
 func (s *AuthService) BeginPasskeyLogin(ctx context.Context) (*protocol.CredentialAssertion, string, error) {
 	options, sessionData, err := s.webauthn.BeginDiscoverableLogin()
 	if err != nil {
@@ -214,7 +232,8 @@ func (s *AuthService) BeginPasskeyLogin(ctx context.Context) (*protocol.Credenti
 	return options, challengeID, nil
 }
 
-// ৪. Discoverable Passkey Login Finish (Public)
+// FinishPasskeyLogin finishes passkey login.
+//
 func (s *AuthService) FinishPasskeyLogin(ctx context.Context, challengeID string, parsedResponse *protocol.ParsedCredentialAssertionData, userAgent, ipStr, deviceID string) (*User, string, string, error) {
 	raw, err := s.rdb.GetDel(ctx, "passkey:login:"+strings.TrimSpace(challengeID)).Result()
 	if err != nil {
@@ -247,7 +266,7 @@ func (s *AuthService) FinishPasskeyLogin(ctx context.Context, challengeID string
 		}
 		return nil, "", "", fmt.Errorf("passkey verification failed")
 	}
-	// SignCount ও LastUsedAt আপডেট
+	// Update the passkey signature count and last-used timestamp.
 	_, _ = s.db.Exec(ctx, `
 		UPDATE user_passkeys
 		SET sign_count = $1, last_used_at = NOW()
@@ -279,7 +298,8 @@ func (s *AuthService) FinishPasskeyLogin(ctx context.Context, challengeID string
 	return &user, accessToken, refreshToken, nil
 }
 
-// ৫. List & Delete Passkeys (Protected)
+// ListPasskeys lists passkeys.
+//
 func (s *AuthService) ListPasskeys(ctx context.Context, userID uuid.UUID) ([]PasskeyInfo, error) {
 	rows, err := s.db.Query(ctx, `
 		SELECT id, device_name, created_at, last_used_at
@@ -303,6 +323,8 @@ func (s *AuthService) ListPasskeys(ctx context.Context, userID uuid.UUID) ([]Pas
 	return list, nil
 }
 
+// DeletePasskey deletes passkey.
+//
 func (s *AuthService) DeletePasskey(ctx context.Context, userID, passkeyID uuid.UUID) error {
 	res, err := s.db.Exec(ctx, `
 		DELETE FROM user_passkeys WHERE id = $1 AND user_id = $2

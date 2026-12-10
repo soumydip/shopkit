@@ -8,6 +8,8 @@ import (
 	"golang.org/x/time/rate"
 )
 
+// RegisterOrderRoutes registers order routes.
+//
 func RegisterOrderRoutes(v1 *gin.RouterGroup, authProvider global.AuthProvider, orderCtrl *OrderController) {
 	checkoutLimit := global.CustomRateLimit(global.BucketRule{
 		Rate:  rate.Every(12 * time.Second),

@@ -1,5 +1,4 @@
 package users
-
 import (
 	"Shopkit/global"
 	"Shopkit/realtime"
@@ -9,11 +8,16 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+
+// UserController handles HTTP requests for user.
+//
 type UserController struct {
 	service *UserManagementService
 	sseHub  *realtime.Hub
 }
 
+// NewUserController creates user controller.
+//
 func NewUserController(service *UserManagementService, sseHub *realtime.Hub) *UserController {
 	return &UserController{
 		service: service,
@@ -21,6 +25,8 @@ func NewUserController(service *UserManagementService, sseHub *realtime.Hub) *Us
 	}
 }
 
+// parseUserID parses a user ID from the route parameters.
+//
 func parseUserID(c *gin.Context) (uuid.UUID, bool) {
 	id, err := uuid.Parse(c.Param("id"))
 	if err != nil {
@@ -30,6 +36,8 @@ func parseUserID(c *gin.Context) (uuid.UUID, bool) {
 	return id, true
 }
 
+// isSelf reports whether the target user is the authenticated user.
+//
 func isSelf(c *gin.Context, target uuid.UUID) bool {
 	v, ok := c.Get("userID")
 	if !ok {
@@ -39,6 +47,8 @@ func isSelf(c *gin.Context, target uuid.UUID) bool {
 	return ok && me == target
 }
 
+// sendServiceError writes a standardized service error response.
+//
 func sendServiceError(c *gin.Context, err error, failMsg string) {
 	switch {
 	case errors.Is(err, ErrUserNotFound):
@@ -50,7 +60,26 @@ func sendServiceError(c *gin.Context, err error, failMsg string) {
 	}
 }
 
-// GET /admin/users?q=&sort_by=name|id|created_at&order=asc|desc&role=&blocked=&limit=&cursor=
+// ListUsers lists users with optional filters and cursor pagination.
+//
+//	@Summary List Users
+//	@Description Lists users with optional filters and cursor pagination.
+//	@Tags Users
+//	@Accept json
+//	@Produce json
+//	@Param q query string false "Search query"
+//	@Param sort_by query string false "Sort field"
+//	@Param order query string false "Sort direction"
+//	@Param role query string false "Role filter"
+//	@Param blocked query boolean false "Blocked status"
+//	@Param limit query integer false "Page size"
+//	@Param cursor query string false "Pagination cursor"
+//	@Success 200 {object} global.SuccessResponse "Successful response"
+//	@Failure 400 {object} global.ErrorResponse "Invalid request"
+//	@Failure 401 {object} global.ErrorResponse "Authentication required or request unauthorized"
+//	@Failure 500 {object} global.ErrorResponse "Internal server error"
+//	@Security CookieAuth
+//	@Router /admin/users [get]
 func (ctrl *UserController) ListUsers(c *gin.Context) {
 	var params ListUsersParams
 	if err := c.ShouldBindQuery(&params); err != nil {
@@ -70,7 +99,21 @@ func (ctrl *UserController) ListUsers(c *gin.Context) {
 	global.SendSuccess(c, 200, "Users listed successfully", page)
 }
 
-// PATCH /admin/users/:id/block   body: {"is_blocked": true}
+// BlockUser blocks or unblocks a user account.
+//
+//	@Summary Block User
+//	@Description Blocks or unblocks a user account.
+//	@Tags Users
+//	@Accept json
+//	@Produce json
+//	@Param id path string true "User identifier"
+//	@Param request body BlockUserReq true "User block state"
+//	@Success 200 {object} global.SuccessResponse "Successful response"
+//	@Failure 400 {object} global.ErrorResponse "Invalid request"
+//	@Failure 401 {object} global.ErrorResponse "Authentication required or request unauthorized"
+//	@Failure 500 {object} global.ErrorResponse "Internal server error"
+//	@Security CookieAuth
+//	@Router /admin/users/{id}/block [patch]
 func (ctrl *UserController) BlockUser(c *gin.Context) {
 	id, ok := parseUserID(c)
 	if !ok {
@@ -96,7 +139,7 @@ func (ctrl *UserController) BlockUser(c *gin.Context) {
 	}
 
 	if ctrl.sseHub != nil {
-		// ১. যদি ইউজারকে ব্লক করা হয়, তার ওপেন ব্রাউজার ট্যাবে সাথে সাথে সতর্কবার্তা/লগআউট সিগন্যাল পাঠান
+		// Send an immediate warning and logout signal to the user's open browser tabs when blocking the account.
 		if *req.IsBlocked {
 			ctrl.sseHub.Publish(realtime.Message{
 				Scope:   realtime.ScopeUser,
@@ -106,7 +149,7 @@ func (ctrl *UserController) BlockUser(c *gin.Context) {
 			})
 		}
 
-		// ২. সব Admin কনসোলে ইউজার লিস্ট রিফ্রেশ করুন
+		// Refresh the user list in all admin consoles.
 		ctrl.sseHub.Publish(realtime.Message{
 			Scope: realtime.ScopeRole,
 			Role:  "admin",
@@ -126,7 +169,21 @@ func (ctrl *UserController) BlockUser(c *gin.Context) {
 	global.SendSuccess(c, 200, "User unblocked successfully", nil)
 }
 
-// PATCH /admin/users/:id/lock   body: {"until": "2026-12-10T18:00:00Z"}
+// LockUser temporarily locks a user account.
+//
+//	@Summary Lock User
+//	@Description Temporarily locks a user account.
+//	@Tags Users
+//	@Accept json
+//	@Produce json
+//	@Param id path string true "User identifier"
+//	@Param request body LockUserReq true "User lock expiry"
+//	@Success 200 {object} global.SuccessResponse "Successful response"
+//	@Failure 400 {object} global.ErrorResponse "Invalid request"
+//	@Failure 401 {object} global.ErrorResponse "Authentication required or request unauthorized"
+//	@Failure 500 {object} global.ErrorResponse "Internal server error"
+//	@Security CookieAuth
+//	@Router /admin/users/{id}/lock [patch]
 func (ctrl *UserController) LockUser(c *gin.Context) {
 	id, ok := parseUserID(c)
 	if !ok {
@@ -169,7 +226,20 @@ func (ctrl *UserController) LockUser(c *gin.Context) {
 	global.SendSuccess(c, 200, "User locked successfully", nil)
 }
 
-// DELETE /admin/users/:id/lock
+// UnlockUser removes a user account lock.
+//
+//	@Summary Unlock User
+//	@Description Removes a user account lock.
+//	@Tags Users
+//	@Accept json
+//	@Produce json
+//	@Param id path string true "User identifier"
+//	@Success 200 {object} global.SuccessResponse "Successful response"
+//	@Failure 400 {object} global.ErrorResponse "Invalid request"
+//	@Failure 401 {object} global.ErrorResponse "Authentication required or request unauthorized"
+//	@Failure 500 {object} global.ErrorResponse "Internal server error"
+//	@Security CookieAuth
+//	@Router /admin/users/{id}/lock [delete]
 func (ctrl *UserController) UnlockUser(c *gin.Context) {
 	id, ok := parseUserID(c)
 	if !ok {
@@ -192,7 +262,21 @@ func (ctrl *UserController) UnlockUser(c *gin.Context) {
 	global.SendSuccess(c, 200, "User unlocked successfully", nil)
 }
 
-// PATCH /admin/users/:id/role   body: {"role": "seller"}
+// UpdateRole changes a user role.
+//
+//	@Summary Update Role
+//	@Description Changes a user role.
+//	@Tags Users
+//	@Accept json
+//	@Produce json
+//	@Param id path string true "User identifier"
+//	@Param request body UpdateRoleReq true "User role update"
+//	@Success 200 {object} global.SuccessResponse "Successful response"
+//	@Failure 400 {object} global.ErrorResponse "Invalid request"
+//	@Failure 401 {object} global.ErrorResponse "Authentication required or request unauthorized"
+//	@Failure 500 {object} global.ErrorResponse "Internal server error"
+//	@Security CookieAuth
+//	@Router /admin/users/{id}/role [patch]
 func (ctrl *UserController) UpdateRole(c *gin.Context) {
 	id, ok := parseUserID(c)
 	if !ok {

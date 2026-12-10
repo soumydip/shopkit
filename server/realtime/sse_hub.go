@@ -1,5 +1,4 @@
 package realtime
-
 import (
 	"Shopkit/auth"
 	"encoding/json"
@@ -12,12 +11,17 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+
+// Event represents event data.
+//
 type Event struct {
 	Type      string `json:"type"`
 	Payload   any    `json:"payload"`
 	Timestamp int64  `json:"timestamp"`
 }
 
+// Client represents client data.
+//
 type Client struct {
 	ID     uuid.UUID
 	UserID uuid.UUID
@@ -25,23 +29,31 @@ type Client struct {
 	Send   chan Event
 }
 
+// Hub represents hub data.
+//
 type Hub struct {
 	mu      sync.RWMutex
 	clients map[uuid.UUID]*Client
 }
 
+// NewHub creates hub.
+//
 func NewHub() *Hub {
 	return &Hub{
 		clients: make(map[uuid.UUID]*Client),
 	}
 }
 
+// Register registers a client with the realtime event hub.
+//
 func (h *Hub) Register(c *Client) {
 	h.mu.Lock()
 	h.clients[c.ID] = c
 	h.mu.Unlock()
 }
 
+// Unregister removes a client from the realtime event hub.
+//
 func (h *Hub) Unregister(clientID uuid.UUID) {
 	h.mu.Lock()
 	if c, ok := h.clients[clientID]; ok {
@@ -51,6 +63,8 @@ func (h *Hub) Unregister(clientID uuid.UUID) {
 	h.mu.Unlock()
 }
 
+// SendToUser sends to user.
+//
 func (h *Hub) SendToUser(userID uuid.UUID, event Event) {
 	if h == nil || userID == uuid.Nil() {
 		return
@@ -70,7 +84,8 @@ func (h *Hub) SendToUser(userID uuid.UUID, event Event) {
 	}
 }
 
-// SendToRole sends an event to all clients with the specified role.
+// SendToRole sends to role.
+//
 func (h *Hub) SendToRole(role string, event Event) {
 	if h == nil || role == "" {
 		return
@@ -90,6 +105,8 @@ func (h *Hub) SendToRole(role string, event Event) {
 	}
 }
 
+// Broadcast sends an event to all connected clients.
+//
 func (h *Hub) Broadcast(event Event) {
 	if h == nil {
 		return
@@ -107,6 +124,19 @@ func (h *Hub) Broadcast(event Event) {
 	}
 }
 
+// StreamHandler streams authenticated realtime events using server-sent events.
+//
+//	@Summary Stream Handler
+//	@Description Streams authenticated realtime events using server-sent events.
+//	@Tags Realtime
+//	@Accept json
+//	@Produce text/event-stream
+//	@Success 200 {string} string "Server-sent event stream"
+//	@Failure 400 {string} string "Invalid request"
+//	@Failure 401 {string} string "Authentication required or request unauthorized"
+//	@Failure 500 {string} string "Internal server error"
+//	@Security CookieAuth
+//	@Router /events/stream [get]
 func (h *Hub) StreamHandler(c *gin.Context) {
 	userIDVal, exists := c.Get("userID")
 	if !exists {
@@ -136,7 +166,7 @@ func (h *Hub) StreamHandler(c *gin.Context) {
 	case auth.UserRole:
 		role = r
 	case string:
-		role = auth.UserRole(r) 
+		role = auth.UserRole(r)
 	}
 
 	rc := http.NewResponseController(c.Writer)
@@ -191,6 +221,8 @@ func (h *Hub) StreamHandler(c *gin.Context) {
 }
 
 
+// PublishUserEvent publishes user event.
+//
 func (h *Hub) PublishUserEvent(userID uuid.UUID, eventType string, payload any) {
 	h.Publish(Message{
 		Scope:   ScopeUser,

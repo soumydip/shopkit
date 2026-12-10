@@ -4,6 +4,7 @@ import (
 	"Shopkit/auth"
 	"Shopkit/cart"
 	"Shopkit/config"
+	_ "Shopkit/docs"
 	"Shopkit/global"
 	"Shopkit/notification"
 	"Shopkit/order"
@@ -24,15 +25,29 @@ import (
 	"github.com/gin-contrib/cors"
 	"github.com/gin-gonic/gin"
 	"github.com/joho/godotenv"
+	swaggerFiles "github.com/swaggo/files"
+	ginSwagger "github.com/swaggo/gin-swagger"
 	"golang.org/x/time/rate"
 )
 
+// Services holds the dependencies initialized for the server.
+//
 type Services struct {
 	Auth         *auth.AuthService
 	Notification *notification.OTPService
 	Product      *product.ProductService
 }
 
+// main starts the Shopkit server.
+//
+//	@title           Shopkit E-Commerce API
+//	@version         1.0
+//	@description     Backend API documentation for Shopkit (Auth, Passkeys, 2FA, Products, Cart, Orders & Payments).
+//	@host            localhost:8080
+//	@BasePath        /api/v1
+//	@securityDefinitions.apikey CookieAuth
+//	@in              cookie
+//	@name            access_token
 func main() {
 	if err := godotenv.Load(); err != nil {
 		log.Println("Warning: .env file not found")
@@ -182,6 +197,11 @@ func main() {
 		global.SendSuccess(c, http.StatusOK, "Shopkit API is running")
 	})
 
+	// Swagger UI route (enabled outside production release mode)
+	if os.Getenv("GIN_MODE") != "release" {
+		r.GET("/swagger/*any", ginSwagger.WrapHandler(swaggerFiles.Handler))
+	}
+
 	// Global Default Rate Limiter
 	global.InitRateLimiter(global.BucketRule{
 		Rate:  rate.Every(time.Minute / 120),
@@ -194,7 +214,7 @@ func main() {
 		// realtime SSE Routes , not rate limited, but requires auth
 		v1.GET("/events/stream", global.AuthMiddleware(svcs.Auth), sseHub.StreamHandler)
 
-		//  apply deafult rate limit middleware to all v1 routes
+		// apply default rate limit middleware to all v1 routes
 		api := v1.Group("", global.DefaultRateLimit())
 		{
 			auth.RegisterAuthRoutes(api, authCtrl, svcs.Auth)

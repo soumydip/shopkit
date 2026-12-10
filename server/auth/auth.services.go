@@ -33,6 +33,8 @@ var (
 	ErrUserNotFound       = errors.New("User not found")
 )
 
+// AuthService provides operations for auth.
+//
 type AuthService struct {
 	db        *pgxpool.Pool
 	rdb       *redis.Client
@@ -40,6 +42,8 @@ type AuthService struct {
 	webauthn  *webauthn.WebAuthn
 }
 
+// NewAuthService creates auth service.
+//
 func NewAuthService(db *pgxpool.Pool, rdb *redis.Client, jwtSecret string, webauthn *webauthn.WebAuthn) *AuthService {
 	return &AuthService{
 		db:        db,
@@ -51,6 +55,8 @@ func NewAuthService(db *pgxpool.Pool, rdb *redis.Client, jwtSecret string, webau
 
 const UserStatusKeyPref = "user:status:"
 
+// IsUserBlocked reports whether the user account is blocked.
+//
 func (s *AuthService) IsUserBlocked(ctx context.Context, userID uuid.UUID) (bool, error) {
 	key := UserStatusKeyPref + userID.String()
 
@@ -87,7 +93,8 @@ func (s *AuthService) IsUserBlocked(ctx context.Context, userID uuid.UUID) (bool
 	return isBlocked, nil
 }
 
-// Email is new or not
+// IsNewEmail reports whether an email address is available for registration.
+//
 func (s *AuthService) IsNewEmail(ctx context.Context, email string) (bool, error) {
 	query := `SELECT EXISTS(SELECT 1 FROM users WHERE email = $1 AND deleted_at IS NULL)`
 	var exists bool
@@ -98,6 +105,8 @@ func (s *AuthService) IsNewEmail(ctx context.Context, email string) (bool, error
 	return !exists, nil
 }
 
+// IsNewPhone reports whether a phone number is available to another user.
+//
 func (s *AuthService) IsNewPhone(ctx context.Context, phone string, excludeUserID uuid.UUID) (bool, error) {
 	query := `
 		SELECT EXISTS(
@@ -115,7 +124,8 @@ func (s *AuthService) IsNewPhone(ctx context.Context, phone string, excludeUserI
 	return !exists, nil
 }
 
-// Check if the email is verified
+// IsEmailVerified reports whether the email address has been verified.
+//
 func (s *AuthService) IsEmailVerified(ctx context.Context, email string) (bool, error) {
 	email = strings.ToLower(strings.TrimSpace(email))
 	emailCacheKey := "email_verify:" + email
@@ -148,6 +158,8 @@ func (s *AuthService) IsEmailVerified(ctx context.Context, email string) (bool, 
 	return isVerified, nil
 }
 
+// RegisterUser registers user.
+//
 func (s *AuthService) RegisterUser(ctx context.Context, req RegisterReq) (*User, error) {
 	isNewEmail, err := s.IsNewEmail(ctx, req.Email)
 	if err != nil {
@@ -200,6 +212,8 @@ func (s *AuthService) RegisterUser(ctx context.Context, req RegisterReq) (*User,
 
 var ErrOAuthLoginRequired = errors.New("this account uses Google sign-in, please continue with Google")
 
+// LoginOutcome contains the user session result or an MFA challenge.
+//
 type LoginOutcome struct {
 	User         *User
 	AccessToken  string
@@ -208,6 +222,8 @@ type LoginOutcome struct {
 	MFAToken     string
 }
 
+// LoginUser authenticates user.
+//
 func (s *AuthService) LoginUser(ctx context.Context, req LoginReq, userAgent, ipStr string) (*LoginOutcome, error) {
 	email := strings.TrimSpace(strings.ToLower(req.Email))
 
@@ -251,7 +267,7 @@ func (s *AuthService) LoginUser(ctx context.Context, req LoginReq, userAgent, ip
 		return nil, ErrInvalidCredentials
 	}
 
-	// পাসওয়ার্ড সঠিক হওয়ার পর 2FA স্ট্যাটাস চেক
+	// Check 2FA status after validating the password.
 	mfaStatus, err := s.GetMFAStatus(ctx, user.ID)
 	if err != nil {
 		return nil, fmt.Errorf("failed to check MFA status: %w", err)
@@ -280,6 +296,8 @@ func (s *AuthService) LoginUser(ctx context.Context, req LoginReq, userAgent, ip
 	}, nil
 }
 
+// IssueSessionForUser issues session for user.
+//
 func (s *AuthService) IssueSessionForUser(ctx context.Context, userID uuid.UUID, userAgent, ipStr, deviceID string) (*User, string, string, error) {
 	var user User
 	err := s.db.QueryRow(ctx, `
@@ -298,6 +316,8 @@ func (s *AuthService) IssueSessionForUser(ctx context.Context, userID uuid.UUID,
 	return &user, accessToken, refreshToken, nil
 }
 
+// GetOwnProfile retrieves own profile.
+//
 func (s *AuthService) GetOwnProfile(ctx context.Context, userID uuid.UUID) (*User, error) {
 	cacheKey := ProfileCacheKeyPref + userID.String()
 	// Check Redis cache first
@@ -343,6 +363,8 @@ func (s *AuthService) GetOwnProfile(ctx context.Context, userID uuid.UUID) (*Use
 	return &user, nil
 }
 
+// VerifyAccessToken verifies access token.
+//
 func (s *AuthService) VerifyAccessToken(tokenStr string) (*global.SessionInfo, error) {
 	claims, err := s.verifyAccessToken(tokenStr)
 	if err != nil {
@@ -355,6 +377,8 @@ func (s *AuthService) VerifyAccessToken(tokenStr string) (*global.SessionInfo, e
 	}, nil
 }
 
+// IsSessionRevoked reports whether a session has been revoked.
+//
 func (s *AuthService) IsSessionRevoked(ctx context.Context, sessionID uuid.UUID) (bool, error) {
 	revoked, err := s.rdb.Exists(ctx, "revoked_session:"+sessionID.String()).Result()
 	if err != nil {
@@ -363,6 +387,8 @@ func (s *AuthService) IsSessionRevoked(ctx context.Context, sessionID uuid.UUID)
 	return revoked > 0, nil
 }
 
+// RefreshSession refreshes session.
+//
 func (s *AuthService) RefreshSession(ctx context.Context, rawRefreshToken string) (string, *global.SessionInfo, error) {
 	newAccessToken, sessionData, err := s.RefreshAccessToken(ctx, rawRefreshToken)
 	if err != nil {
@@ -376,6 +402,8 @@ func (s *AuthService) RefreshSession(ctx context.Context, rawRefreshToken string
 	}, nil
 }
 
+// GetAllSessions retrieves all sessions.
+//
 func (s *AuthService) GetAllSessions(ctx context.Context, userID uuid.UUID) ([]Session, error) {
 	query := `
 		SELECT 
@@ -420,6 +448,8 @@ func (s *AuthService) GetAllSessions(ctx context.Context, userID uuid.UUID) ([]S
 	return sessions, nil
 }
 
+// DeleteParticularSession deletes particular session.
+//
 func (s *AuthService) DeleteParticularSession(ctx context.Context, sessionID uuid.UUID, userID uuid.UUID) error {
 	query := `
 		DELETE FROM sessions
@@ -435,6 +465,8 @@ func (s *AuthService) DeleteParticularSession(ctx context.Context, sessionID uui
 	return nil
 }
 
+// DeleteAllOthersSessions deletes all others sessions.
+//
 func (s *AuthService) DeleteAllOthersSessions(ctx context.Context, userID uuid.UUID, currentSessionID uuid.UUID) error {
 	query := `
 		DELETE FROM sessions
@@ -446,6 +478,8 @@ func (s *AuthService) DeleteAllOthersSessions(ctx context.Context, userID uuid.U
 	}
 	return nil
 }
+// UpdateUserProfile updates user profile.
+//
 func (s *AuthService) UpdateUserProfile(ctx context.Context, userID uuid.UUID, req UpdateUserDetailsReq) (*User, error) {
 	query := `
 	UPDATE users
@@ -474,6 +508,8 @@ func (s *AuthService) UpdateUserProfile(ctx context.Context, userID uuid.UUID, r
 	return &user, nil
 }
 
+// UpdateUserPassword updates user password.
+//
 func (s *AuthService) UpdateUserPassword(ctx context.Context, userID uuid.UUID, req UpdateUserPasswordReq) error {
 	var currentPasswordHash string
 	err := s.db.QueryRow(ctx, `SELECT password_hash FROM users WHERE id = $1::uuid`, userID.String()).Scan(&currentPasswordHash)
@@ -507,6 +543,8 @@ func (s *AuthService) UpdateUserPassword(ctx context.Context, userID uuid.UUID, 
 
 
 
+// GetUserAvatarURL retrieves user avatar url.
+//
 func (s *AuthService) GetUserAvatarURL(ctx context.Context, userID uuid.UUID) (*string, error) {
 	var avatarURL *string
 	err := s.db.QueryRow(
@@ -523,6 +561,8 @@ func (s *AuthService) GetUserAvatarURL(ctx context.Context, userID uuid.UUID) (*
 	return avatarURL, nil
 }
 
+// UpdateUserAvatarURL updates user avatar url.
+//
 func (s *AuthService) UpdateUserAvatarURL(ctx context.Context, userID uuid.UUID, newAvatarURL string) error {
 	cmdTag, err := s.db.Exec(
 		ctx,
@@ -543,6 +583,8 @@ func (s *AuthService) UpdateUserAvatarURL(ctx context.Context, userID uuid.UUID,
 	return nil
 }
 
+// ResetUserPassword resets user password.
+//
 func (s *AuthService) ResetUserPassword(ctx context.Context, email string, newPassword string, stepUp StepUpVerificationReq) error {
 	email = strings.ToLower(strings.TrimSpace(email))
 	var userID uuid.UUID
@@ -576,6 +618,8 @@ func (s *AuthService) ResetUserPassword(ctx context.Context, email string, newPa
 	return nil
 }
 
+// UpdateUserEmail updates user email.
+//
 func (s *AuthService) UpdateUserEmail(ctx context.Context, userID uuid.UUID, newEmail string, stepUp StepUpVerificationReq) error {
 	if err := s.VerifyStepUpAuth(ctx, userID, stepUp); err != nil {
 		return err

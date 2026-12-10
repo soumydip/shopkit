@@ -30,14 +30,20 @@ var (
 	ErrInvalidDiscount     = errors.New("discount price cannot exceed regular price")
 )
 
+// SearchIndexer represents search indexer data.
+//
 type SearchIndexer interface {
 	IndexProduct(ctx context.Context, p Product) error
 	DeleteProduct(ctx context.Context, productID uuid.UUID) error
 	SearchProducts(ctx context.Context, query string, limit, offset int) ([]uuid.UUID, int64, error)
 }
 
+// ImageDeleter represents image deleter data.
+//
 type ImageDeleter func(ctx context.Context, publicID string) error
 
+// ProductService provides operations for product.
+//
 type ProductService struct {
 	db           *pgxpool.Pool
 	rdb          *redis.Client
@@ -45,6 +51,8 @@ type ProductService struct {
 	imageDeleter ImageDeleter
 }
 
+// NewProductService creates product service.
+//
 func NewProductService(
 	db *pgxpool.Pool,
 	rdb *redis.Client,
@@ -61,6 +69,8 @@ func NewProductService(
 
 var nonAlphanumericRegex = regexp.MustCompile(`[^a-z0-9]+`)
 
+// generateSlug generates slug.
+//
 func generateSlug(name string) string {
 	base := strings.ToLower(strings.TrimSpace(name))
 	base = nonAlphanumericRegex.ReplaceAllString(base, "-")
@@ -74,16 +84,22 @@ func generateSlug(name string) string {
 	return fmt.Sprintf("%s-%s", base, hex.EncodeToString(b))
 }
 
+// isUniqueViolation reports whether an error represents a unique constraint violation.
+//
 func isUniqueViolation(err error) bool {
 	var pgErr *pgconn.PgError
 	return errors.As(err, &pgErr) && pgErr.Code == "23505"
 }
 
+// isForeignKeyViolation reports whether an error represents a foreign-key constraint violation.
+//
 func isForeignKeyViolation(err error) bool {
 	var pgErr *pgconn.PgError
 	return errors.As(err, &pgErr) && pgErr.Code == "23503"
 }
 
+// invalidateProductCache invalidates product cache.
+//
 func (s *ProductService) invalidateProductCache(ctx context.Context, productID uuid.UUID) {
 	if s.rdb == nil {
 		return
@@ -98,6 +114,8 @@ func (s *ProductService) invalidateProductCache(ctx context.Context, productID u
 	}
 }
 
+// cleanupRemovedImages queues deletion of product images that are no longer referenced.
+//
 func (s *ProductService) cleanupRemovedImages(oldURLs, newURLs []string) {
 	if s.imageDeleter == nil || len(oldURLs) == 0 {
 		return
@@ -130,6 +148,8 @@ func (s *ProductService) cleanupRemovedImages(oldURLs, newURLs []string) {
 	}()
 }
 
+// CreateCategory creates category.
+//
 func (s *ProductService) CreateCategory(ctx context.Context, req CreateCategoryReq) (*Category, error) {
 	id := uuid.NewV7()
 
@@ -172,6 +192,8 @@ func (s *ProductService) CreateCategory(ctx context.Context, req CreateCategoryR
 	return &cat, nil
 }
 
+// ListCategories lists categories.
+//
 func (s *ProductService) ListCategories(ctx context.Context, onlyActive bool) ([]Category, error) {
 	query := `
 		SELECT id, parent_id, name, slug, COALESCE(description, ''), COALESCE(image_url, ''), is_active, created_at, updated_at
@@ -210,6 +232,8 @@ func (s *ProductService) ListCategories(ctx context.Context, onlyActive bool) ([
 	return categories, rows.Err()
 }
 
+// UpdateCategory updates category.
+//
 func (s *ProductService) UpdateCategory(ctx context.Context, id uuid.UUID, req UpdateCategoryReq) (*Category, error) {
 	setClauses := make([]string, 0)
 	args := make([]any, 0)
@@ -284,6 +308,8 @@ func (s *ProductService) UpdateCategory(ctx context.Context, id uuid.UUID, req U
 	return &cat, nil
 }
 
+// getCategoryByID retrieves a category by its identifier.
+//
 func (s *ProductService) getCategoryByID(ctx context.Context, id uuid.UUID) (*Category, error) {
 	query := `
 		SELECT id, parent_id, name, slug, COALESCE(description, ''), COALESCE(image_url, ''), is_active, created_at, updated_at
@@ -301,6 +327,8 @@ func (s *ProductService) getCategoryByID(ctx context.Context, id uuid.UUID) (*Ca
 	return &cat, err
 }
 
+// DeleteCategory deletes category.
+//
 func (s *ProductService) DeleteCategory(ctx context.Context, id uuid.UUID) error {
 	cmd, err := s.db.Exec(ctx, `DELETE FROM categories WHERE id = $1`, id)
 	if err != nil {
@@ -315,6 +343,8 @@ func (s *ProductService) DeleteCategory(ctx context.Context, id uuid.UUID) error
 	return nil
 }
 
+// CreateProduct creates product.
+//
 func (s *ProductService) CreateProduct(ctx context.Context, sellerID uuid.UUID, req CreateProductReq) (*Product, error) {
 	id := uuid.NewV7()
 
@@ -385,6 +415,8 @@ func (s *ProductService) CreateProduct(ctx context.Context, sellerID uuid.UUID, 
 	return &p, nil
 }
 
+// GetProductByID retrieves product by id.
+//
 func (s *ProductService) GetProductByID(ctx context.Context, id uuid.UUID) (*Product, error) {
 	cacheKey := "product:detail:" + id.String()
 	if s.rdb != nil {
@@ -428,6 +460,8 @@ func (s *ProductService) GetProductByID(ctx context.Context, id uuid.UUID) (*Pro
 	return &p, nil
 }
 
+// GetProductBySlug retrieves product by slug.
+//
 func (s *ProductService) GetProductBySlug(ctx context.Context, slug string) (*Product, error) {
 	slug = strings.TrimSpace(strings.ToLower(slug))
 	if slug == "" {
@@ -462,11 +496,15 @@ func (s *ProductService) GetProductBySlug(ctx context.Context, slug string) (*Pr
 	return s.GetProductByID(ctx, id)
 }
 
+// EncodeCursor encodes cursor.
+//
 func EncodeCursor(c ProductCursor) string {
 	raw, _ := json.Marshal(c)
 	return base64.RawURLEncoding.EncodeToString(raw)
 }
 
+// DecodeCursor decodes cursor.
+//
 func DecodeCursor(encoded string) (*ProductCursor, error) {
 	if encoded == "" {
 		return nil, nil
@@ -481,6 +519,8 @@ func DecodeCursor(encoded string) (*ProductCursor, error) {
 	}
 	return &c, nil
 }
+// ListProducts lists products.
+//
 func (s *ProductService) ListProducts(ctx context.Context, filter ProductFilterQuery) (*CursorProductResponse, error) {
 	if filter.Limit < 1 {
 		filter.Limit = 12
@@ -701,7 +741,8 @@ func (s *ProductService) ListProducts(ctx context.Context, filter ProductFilterQ
 	return result, nil
 }
 
-// ListBrands returns distinct available brands with active product counts
+// ListBrands lists brands.
+//
 func (s *ProductService) ListBrands(ctx context.Context, categoryID string) ([]BrandFacet, error) {
 	query := `
 		SELECT
@@ -743,6 +784,8 @@ func (s *ProductService) ListBrands(ctx context.Context, categoryID string) ([]B
 	}
 	return brands, rows.Err()
 }
+// UpdateProduct updates product.
+//
 func (s *ProductService) UpdateProduct(
 	ctx context.Context,
 	productID, userID uuid.UUID,
@@ -883,6 +926,8 @@ func (s *ProductService) UpdateProduct(
 	return &updated, nil
 }
 
+// DeleteProduct deletes product.
+//
 func (s *ProductService) DeleteProduct(ctx context.Context, productID, userID uuid.UUID, userRole string) error {
 	existing, err := s.GetProductByID(ctx, productID)
 	if err != nil {

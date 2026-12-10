@@ -5,6 +5,8 @@ import (
 	"github.com/go-ozzo/ozzo-validation/v4/is"
 )
 
+// Validate checks the receiver fields and reports validation errors.
+//
 func (r SendOTPReq) Validate() error {
 	return validation.ValidateStruct(&r,
 		validation.Field(&r.Email,
@@ -13,6 +15,8 @@ func (r SendOTPReq) Validate() error {
 		),
 	)
 }
+// Validate checks the receiver fields and reports validation errors.
+//
 func (r VerifyOTPReq) Validate() error {
 	return validation.ValidateStruct(&r,
 		validation.Field(&r.Email,

@@ -11,29 +11,38 @@ import (
 	"golang.org/x/time/rate"
 )
 
+// clientEntry represents client entry data.
+//
 type clientEntry struct {
 	limiter  *rate.Limiter
 	lastSeen time.Time
 }
 
+// BucketRule represents bucket rule data.
+//
 type BucketRule struct {
 	Rate    rate.Limit                // per second requests (Token Generation Rate)
 	Burst   int                       // maximum burst size (Token Bucket Size)
 	KeyFunc func(*gin.Context) string // default: userID if exists, otherwise ClientIP
 }
 
+// GoogleRateLimiter represents google rate limiter data.
+//
 type GoogleRateLimiter struct {
 	defaultRule BucketRule
 }
 
 var defaultLimiter *GoogleRateLimiter
 
+// InitRateLimiter initializes the shared token-bucket rate limiter.
+//
 func InitRateLimiter(defaultRule BucketRule) *GoogleRateLimiter {
 	defaultLimiter = NewGoogleRateLimiter(defaultRule)
 	return defaultLimiter
 }
 
-// DefaultRateLimit :- Global Default Rate Limit Middleware (applied to all routes)
+// DefaultRateLimit provides default behavior for rate limit.
+//
 func DefaultRateLimit() gin.HandlerFunc {
 	if defaultLimiter == nil {
 		defaultLimiter = NewGoogleRateLimiter(BucketRule{})
@@ -41,7 +50,8 @@ func DefaultRateLimit() gin.HandlerFunc {
 	return defaultLimiter.Default()
 }
 
-// CustomRateLimit :- Per Route Custom Rate Limit Middleware
+// CustomRateLimit creates a custom rate limit.
+//
 func CustomRateLimit(rule BucketRule) gin.HandlerFunc {
 	if defaultLimiter == nil {
 		defaultLimiter = NewGoogleRateLimiter(BucketRule{})
@@ -49,7 +59,8 @@ func CustomRateLimit(rule BucketRule) gin.HandlerFunc {
 	return defaultLimiter.Limit(rule)
 }
 
-// NewGoogleRateLimiter: Create a new Google Rate Limiter with a default rule
+// NewGoogleRateLimiter creates google rate limiter.
+//
 func NewGoogleRateLimiter(defaultRule BucketRule) *GoogleRateLimiter {
 	if defaultRule.Rate <= 0 {
 		defaultRule.Rate = rate.Every(time.Second) // per second 1 token (60 tokens per minute)
@@ -66,6 +77,8 @@ func NewGoogleRateLimiter(defaultRule BucketRule) *GoogleRateLimiter {
 	}
 }
 
+// defaultClientKey determines the default client key used for rate limiting.
+//
 func defaultClientKey(c *gin.Context) string {
 	if uid, exists := c.Get("userID"); exists && uid != nil {
 		return fmt.Sprintf("user:%v", uid)
@@ -73,12 +86,14 @@ func defaultClientKey(c *gin.Context) string {
 	return "ip:" + c.ClientIP()
 }
 
-// Default Middleware: Apply the default Token Bucket Limiter to all routes
+// Default returns middleware using the default rate-limit rule.
+//
 func (g *GoogleRateLimiter) Default() gin.HandlerFunc {
 	return g.Limit(g.defaultRule)
 }
 
-// Limit: Apply a custom Token Bucket Limiter to specific routes
+// Limit returns middleware using the supplied rate-limit rule.
+//
 func (g *GoogleRateLimiter) Limit(rule BucketRule) gin.HandlerFunc {
 	if rule.Rate <= 0 {
 		rule.Rate = g.defaultRule.Rate
